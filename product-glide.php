@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Product Glide - All-in-One WooCommerce Courier & Order Hub
  * Description:       Fast, mobile-friendly order dashboard with Steadfast and Carrybee courier, fraud check, invoice printing, package builder, WhatsApp Cloud API, profit tracking and screenshot order creator. Runs natively inside WordPress (no external REST round-trips for order work).
- * Version:           1.28.0
+ * Version:           1.29.0
  * Author:            Md Sajedul Islam
  * Text Domain:       product-glide
  * Requires PHP:      7.4
@@ -12,7 +12,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PG_VERSION', '1.28.0' );
+define( 'PG_VERSION', '1.29.0' );
 define( 'PG_DB_VERSION', '1.4.0' );
 define( 'PG_FILE', __FILE__ );
 define( 'PG_DIR', plugin_dir_path( __FILE__ ) );
@@ -21,6 +21,7 @@ define( 'PG_URL', plugin_dir_url( __FILE__ ) );
 require_once PG_DIR . 'includes/class-pg-helpers.php';
 require_once PG_DIR . 'includes/class-pg-install.php';
 require_once PG_DIR . 'includes/class-pg-settings.php';
+require_once PG_DIR . 'includes/class-pg-ui.php';
 require_once PG_DIR . 'includes/class-pg-statuses.php';
 require_once PG_DIR . 'includes/class-pg-steadfast-api.php';
 require_once PG_DIR . 'includes/class-pg-steadfast.php';
