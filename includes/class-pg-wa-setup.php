@@ -252,7 +252,31 @@ class PG_WA_Setup {
 				'text'    => "আসসালামু আলাইকুম {{1}},\nঅর্ডার #{{2}} কনফার্ম করতে ডেলিভারি চার্জ {{3}} অগ্রিম পাঠাতে হবে।\nবিকাশ/নগদ (পার্সোনাল): {{4}}\nপাঠানোর পর ট্রানজেকশন আইডি এই চ্যাটে লিখুন।",
 				'buttons' => array(),
 			),
-		);
+			'fu_start'  => array(
+				'name'    => 'pg_fu_start',
+				'label'   => 'Follow-up: help to start',
+				'trigger' => 'fu_start',
+				'vars'    => array( 'name', 'brand', 'word1', 'word2', 'word3' ),
+				'text'    => "আসসালামু আলাইকুম {{1}},\n{{2}} থেকে আপনার অর্ডারটি পৌঁছে গেছে। শুরুটা সহজ রাখুন, আজ শুধু এই ৩টা শব্দ শিখে নিন:\n\n১. {{3}}\n২. {{4}}\n৩. {{5}}\n\nউচ্চারণ বা অর্থ নিয়ে আটকে গেলে এই চ্যাটেই লিখে জানান।",
+				'buttons' => array(),
+			),
+			'fu_review' => array(
+				'name'    => 'pg_fu_review',
+				'label'   => 'Follow-up: feedback',
+				'trigger' => 'fu_review',
+				'vars'    => array( 'name', 'brand' ),
+				'text'    => "আসসালামু আলাইকুম {{1}},\n{{2}} এর প্রোডাক্টটি ব্যবহার করে কিছুদিন হলো। কেমন লাগছে, সংক্ষেপে জানাবেন? আপনার মতামত আমাদের আরও ভালো করতে সাহায্য করে।",
+				'buttons' => array( 'ভালো লাগছে', 'সাহায্য লাগবে' ),
+			),
+			'fu_next'   => array(
+				'name'     => 'pg_fu_next',
+				'label'    => 'Follow-up: next step',
+				'trigger'  => 'fu_next',
+				'category' => 'MARKETING',
+				'vars'     => array( 'name', 'brand', 'word1' ),
+				'text'     => "আসসালামু আলাইকুম {{1}},\n{{2}} এর সঙ্গে আপনার এক মাস পার হলো। এই মাসের একটা শব্দ: {{3}}\n\nপরের ধাপে কী শিখতে চান, বেছে নিন।",
+				'buttons'  => array( 'আরও শব্দ', 'উচ্চারণ অনুশীলন', 'উপহার দিতে চাই' ),
+			),		);
 	}
 
 	/** Realistic sample values Meta needs for review. */
@@ -272,6 +296,9 @@ class PG_WA_Setup {
 			'address'    => 'বাসা ১২, রোড ৫, মিরপুর, ঢাকা',
 			'phone'      => '01711000000',
 			'pay_number' => '01711000000',
+			'word1'      => '你好 (নি হাও) = হ্যালো',
+			'word2'      => '谢谢 (স্বিয়ে স্বিয়ে) = ধন্যবাদ',
+			'word3'      => '再见 (চাই যিয়েন) = আবার দেখা',
 		);
 		return isset( $map[ $var ] ) ? $map[ $var ] : '-';
 	}
@@ -338,7 +365,7 @@ class PG_WA_Setup {
 				array(
 					'name'       => $d['name'],
 					'language'   => 'bn',
-					'category'   => 'UTILITY',
+					'category'   => isset( $d['category'] ) ? $d['category'] : 'UTILITY',
 					'components' => self::components( $d ),
 				)
 			);

@@ -9,7 +9,7 @@ defined( 'ABSPATH' ) || exit;
  */
 class PG_WhatsApp {
 
-	const VARS = array( 'name', 'order_id', 'items', 'total', 'amount', 'cod', 'shipping', 'address', 'phone', 'tracking', 'courier', 'brand', 'pay_number' );
+	const VARS = array( 'name', 'order_id', 'items', 'total', 'amount', 'cod', 'shipping', 'address', 'phone', 'tracking', 'courier', 'brand', 'pay_number', 'word1', 'word2', 'word3' );
 
 	/** Triggers that are not order statuses. */
 	const EVENTS = array(
@@ -18,6 +18,9 @@ class PG_WhatsApp {
 		'call_missed'    => 'Call not received (staff note)',
 		'resched_due'    => 'Rescheduled date arrived',
 		'courier_failed' => 'Courier could not deliver (parcel returning)',
+		'fu_start'       => 'Follow-up after delivery: help to start (words)',
+		'fu_review'      => 'Follow-up after delivery: ask for feedback',
+		'fu_next'        => 'Follow-up after delivery: next step (month word)',
 	);
 
 	/** Automatic messages wait outside these hours (Bangladesh time) except the new-order message. */
@@ -325,7 +328,7 @@ class PG_WhatsApp {
 
 	public static function vars_for( WC_Order $order ) {
 		$c = PG_Steadfast::active( $order->get_id() );
-		return array(
+		$vars = array(
 			'name'     => PG_Helpers::order_name( $order ),
 			'order_id' => (string) $order->get_order_number(),
 			'items'    => mb_substr( PG_Helpers::items_text( $order ), 0, 900 ),
@@ -340,6 +343,7 @@ class PG_WhatsApp {
 			'pay_number' => (string) ( PG_Settings::get( 'wa_pay_number', '' ) ? PG_Settings::get( 'wa_pay_number', '' ) : PG_Settings::get( 'hotline', '-' ) ),
 			'tracking' => $c && $c->tracking_code ? $c->tracking_code : '-',
 		);
+		return apply_filters( 'pg_wa_vars', $vars, $order );
 	}
 
 	public static function send_template( WC_Order $order, $template, $lang, $var_keys, $header_text = false, $to_key = '' ) {

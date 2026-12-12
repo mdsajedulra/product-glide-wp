@@ -38,6 +38,8 @@ class PG_Settings {
 			// Invoice (blank = taken from the website automatically).
 			'inv_page_size'       => 'a4',
 			'inv_template'        => 'classic',
+			'inv_qr'              => '',
+			'inv_qr_label'        => '',
 			// Updates (GitHub releases).
 			'gh_repo'             => 'mdsajedulra/product-glide-wp',
 			'inv_email'           => '',
@@ -145,7 +147,7 @@ class PG_Settings {
 		$defs = self::defaults();
 		$in   = wp_unslash( $_POST ); // phpcs:ignore
 
-		$text_keys = array( 'brand_name', 'logo_url', 'hotline', 'sf_base_url', 'sf_default_note', 'wa_phone_id', 'wa_waba_id', 'wa_lang', 'wa_api_version', 'or_model', 'inv_logo', 'inv_company', 'inv_website', 'inv_phone', 'inv_email', 'gh_repo', 'cb_client_id', 'cb_store_id', 'cb_default_note', 'cb_webhook_secret', 'sf_pickup_address', 'sf_pickup_phone', 'sf_pickup_note', 'del_suburb_list', 'wa_pay_number' );
+		$text_keys = array( 'brand_name', 'logo_url', 'hotline', 'sf_base_url', 'sf_default_note', 'wa_phone_id', 'wa_waba_id', 'wa_lang', 'wa_api_version', 'or_model', 'inv_logo', 'inv_company', 'inv_website', 'inv_phone', 'inv_email', 'inv_qr_label', 'gh_repo', 'cb_client_id', 'cb_store_id', 'cb_default_note', 'cb_webhook_secret', 'sf_pickup_address', 'sf_pickup_phone', 'sf_pickup_note', 'del_suburb_list', 'wa_pay_number' );
 		foreach ( $text_keys as $k ) {
 			if ( isset( $in[ $k ] ) ) {
 				$new[ $k ] = in_array( $k, array( 'logo_url', 'sf_base_url', 'inv_logo' ), true ) ? esc_url_raw( trim( $in[ $k ] ) ) : sanitize_text_field( $in[ $k ] );
@@ -170,7 +172,7 @@ class PG_Settings {
 			$size                 = sanitize_key( $in['inv_page_size'] );
 			$new['inv_page_size'] = isset( PG_Invoice::sizes()[ $size ] ) ? $size : 'a4';
 		}
-		foreach ( array( 'shop_address', 'invoice_footer', 'inv_address', 'block_message', 'blocklist', 'block_list_message', 'wa_quick_replies', 'pp_note' ) as $k ) {
+		foreach ( array( 'shop_address', 'invoice_footer', 'inv_address', 'inv_qr', 'block_message', 'blocklist', 'block_list_message', 'wa_quick_replies', 'pp_note' ) as $k ) {
 			if ( isset( $in[ $k ] ) ) {
 				$new[ $k ] = sanitize_textarea_field( $in[ $k ] );
 			}
@@ -407,6 +409,9 @@ class PG_Settings {
 						<div class="pg-field"><label for="pg-inv_address"><?php esc_html_e( 'Address', 'product-glide' ); ?></label><textarea id="pg-inv_address" name="inv_address" rows="3" placeholder="<?php echo esc_attr( $auto['address'] ); ?>"><?php echo esc_textarea( $s['inv_address'] ); ?></textarea></div>
 						<?php
 						self::field_textarea( 'invoice_footer', __( 'Invoice footer text', 'product-glide' ), $s );
+						echo '<p class="pg-muted">' . esc_html__( 'Mozhu design back sheet: the QR code shows whatever you type here. A link opens as a link when scanned; any other text shows as text. Empty = the website address.', 'product-glide' ) . '<\/p>';
+						self::field_textarea( 'inv_qr', __( 'QR code content (link or text)', 'product-glide' ), $s );
+						self::field_text( 'inv_qr_label', __( 'Text under the QR code', 'product-glide' ), $s );
 						break;
 					case 'leads':
 						echo '<h3 class="pg-set-h">' . esc_html__( 'Incomplete orders', 'product-glide' ) . '</h3>';

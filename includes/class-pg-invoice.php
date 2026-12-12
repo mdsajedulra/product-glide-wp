@@ -71,7 +71,7 @@ class PG_Invoice {
 	 * After the print dialog closes, ask whether the paper really came out.
 	 * Nothing changes until "Yes" is pressed.
 	 */
-	private static function confirm_ui( array $orders ) {
+	public static function confirm_ui( array $orders ) {
 		$ids = array_map( function ( $o ) { return $o->get_id(); }, $orders );
 		$cfg = array(
 			'ajax'  => admin_url( 'admin-ajax.php' ),
@@ -146,6 +146,7 @@ class PG_Invoice {
 	public static function sizes() {
 		return array(
 			'a4'     => array( 'label' => 'A4 (210 × 297 mm)', 'w' => 210, 'h' => 297, 'm' => 12, 'fs' => 10.5 ),
+			'a5l'    => array( 'label' => 'Half of A4 — A5 landscape (210 × 148 mm)', 'w' => 210, 'h' => 148, 'm' => 8, 'fs' => 9.4 ),
 			'a5'     => array( 'label' => 'A5 (148 × 210 mm)', 'w' => 148, 'h' => 210, 'm' => 8, 'fs' => 8.5 ),
 			'a6'     => array( 'label' => 'A6 (105 × 148 mm)', 'w' => 105, 'h' => 148, 'm' => 5, 'fs' => 6.8 ),
 			'letter' => array( 'label' => 'Letter (8.5 × 11 in)', 'w' => 215.9, 'h' => 279.4, 'm' => 12, 'fs' => 10.5 ),
@@ -156,6 +157,7 @@ class PG_Invoice {
 	/** Invoice designs. */
 	public static function templates() {
 		return array(
+			'mozhu'   => 'Mozhu — branded invoice, optional back page',
 			'classic' => 'Classic — one invoice per page (uses the paper size below)',
 			'courier' => 'Courier slip — Office copy + Customer copy on one A4 page',
 		);
@@ -283,6 +285,11 @@ class PG_Invoice {
 		$tpls = self::templates();
 		$tpl  = isset( $_GET['tpl'] ) ? sanitize_key( wp_unslash( $_GET['tpl'] ) ) : PG_Settings::get( 'inv_template' ); // phpcs:ignore
 		$tpl  = isset( $tpls[ $tpl ] ) ? $tpl : 'classic';
+		if ( 'mozhu' === $tpl ) {
+			require_once __DIR__ . '/class-pg-invoice-mozhu.php';
+			PG_Invoice_Mozhu::render( $orders, $co, $sz, $size, $sizes );
+			exit;
+		}
 		if ( 'courier' === $tpl ) {
 			self::render_courier( $orders, $co );
 			exit;
@@ -412,9 +419,9 @@ class PG_Invoice {
 		exit;
 	}
 
-	private static function template_select( $current ) {
+	public static function template_select( $current ) {
 		echo '<select onchange="var u=new URL(location.href);u.searchParams.set(\'tpl\',this.value);location.href=u.toString();" aria-label="Invoice design">';
-		foreach ( array( 'classic' => 'Classic invoice', 'courier' => 'Courier slip (2 copies)' ) as $k => $label ) {
+		foreach ( array( 'mozhu' => 'Mozhu invoice', 'classic' => 'Classic invoice', 'courier' => 'Courier slip (2 copies)' ) as $k => $label ) {
 			echo '<option value="' . esc_attr( $k ) . '"' . selected( $current, $k, false ) . '>' . esc_html( $label ) . '</option>';
 		}
 		echo '</select>';
