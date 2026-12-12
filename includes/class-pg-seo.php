@@ -96,84 +96,190 @@ class PG_SEO {
 	}
 
 	public static function render_settings() {
-		$s     = self::all();
-		$n     = self::OPT;
-		$text  = function ( $k, $label, $ph = '' ) use ( $s, $n ) {
-			printf( '<div class="pg-field"><label for="pg-seo-%1$s">%2$s</label><input type="text" id="pg-seo-%1$s" name="%3$s[%1$s]" value="%4$s" placeholder="%5$s"></div>', esc_attr( $k ), esc_html( $label ), esc_attr( $n ), esc_attr( $s[ $k ] ), esc_attr( $ph ) );
+		$s = self::all();
+		$n = self::OPT;
+		$f = function ( $k ) use ( $n ) {
+			return $n . '[' . $k . ']';
 		};
-		$area  = function ( $k, $label, $rows = 4, $ph = '' ) use ( $s, $n ) {
-			printf( '<div class="pg-field"><label for="pg-seo-%1$s">%2$s</label><textarea id="pg-seo-%1$s" name="%3$s[%1$s]" rows="%5$d" placeholder="%6$s">%4$s</textarea></div>', esc_attr( $k ), esc_html( $label ), esc_attr( $n ), esc_textarea( $s[ $k ] ), (int) $rows, esc_attr( $ph ) );
+		$has = function () use ( $s ) {
+			foreach ( func_get_args() as $k ) {
+				if ( '' !== trim( (string) $s[ $k ] ) ) {
+					return true;
+				}
+			}
+			return false;
 		};
-		$check = function ( $k, $label ) use ( $s, $n ) {
-			printf( '<div class="pg-field"><label class="pg-check"><input type="checkbox" name="%1$s[%2$s]" value="1" %3$s> %4$s</label></div>', esc_attr( $n ), esc_attr( $k ), checked( ! empty( $s[ $k ] ), true, false ), esc_html( $label ) );
-		};
 
-		echo '<p class="pg-muted">' . esc_html__( 'Everything here is off or empty until you set it. The schema parts add to Rank Math\'s schema, so they need Rank Math.', 'product-glide' ) . '</p>';
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Language', 'product-glide' ) . '</h3><div class="pg-grid pg-grid-3">';
-		$text( 'html_lang', __( 'Page language tag', 'product-glide' ), 'bn-BD' );
-		$text( 'og_locale', __( 'Facebook / Open Graph locale', 'product-glide' ), 'bn_BD' );
-		$text( 'schema_lang', __( 'Schema language (Rank Math)', 'product-glide' ), 'bn-BD' );
-		echo '</div>';
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Redirects', 'product-glide' ) . '</h3>';
-		$area( 'redirects', __( 'Old address => new address, one per line (301)', 'product-glide' ), 3, "contact-us => /contact/" );
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Reading style for plain pages', 'product-glide' ) . '</h3>';
-		$text( 'content_pages', __( 'Page slugs (comma separated)', 'product-glide' ), 'about, guide' );
-		$check( 'content_posts', __( 'Also blog posts and category pages', 'product-glide' ) );
-		$area( 'content_css', __( 'CSS', 'product-glide' ), 4 );
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'FAQ schema', 'product-glide' ) . '</h3>';
-		$area( 'faq', __( 'Questions per page: a line [page-slug], then Q: and A: lines', 'product-glide' ), 8, "[about]\nQ: How do I order?\nA: Order on the website or message us on WhatsApp." );
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Book schema on product pages', 'product-glide' ) . '</h3>';
-		echo '<p class="pg-muted">' . esc_html__( 'Reads the two-column details table in the product description. A product shows as a Book only when an author or ISBN is found.', 'product-glide' ) . '</p>';
-		$check( 'book_schema', __( 'Mark products as books', 'product-glide' ) );
-		$area( 'book_labels', __( 'Table label = field (author, isbn, publisher, edition, pages, languages)', 'product-glide' ), 6 );
-		echo '<div class="pg-grid pg-grid-3">';
-		$text( 'book_author_meta', __( 'Author custom field (fallback)', 'product-glide' ) );
-		$text( 'book_pub_meta', __( 'Publisher custom field (fallback)', 'product-glide' ) );
-		$text( 'book_skip_cats', __( 'Category IDs that are sets, not single books', 'product-glide' ) );
-		echo '</div>';
-		$area( 'book_langs', __( 'Language word = code', 'product-glide' ), 4 );
-		echo '<div class="pg-field"><label>' . esc_html__( 'Book format', 'product-glide' ) . '</label><select name="' . esc_attr( $n ) . '[book_format]">';
-		foreach ( array( 'Paperback', 'Hardcover', 'EBook' ) as $f ) {
-			echo '<option value="' . esc_attr( $f ) . '" ' . selected( $s['book_format'], $f, false ) . '>' . esc_html( $f ) . '</option>';
+		// Book facts of a few products, read with the saved settings, for the Book preview.
+		$samples = array();
+		if ( function_exists( 'wc_get_products' ) ) {
+			foreach ( wc_get_products( array( 'status' => 'publish', 'limit' => 40, 'orderby' => 'date', 'order' => 'DESC' ) ) as $p ) {
+				$samples[] = array( 'n' => $p->get_name(), 'f' => self::is_set_product( $p->get_id() ) ? array( '_set' => 1 ) : self::book_facts( $p->get_id() ) );
+			}
 		}
-		echo '</select></div>';
+		echo '<script type="application/json" id="pg-ui-data">' . wp_json_encode( array( 'home' => home_url( '/' ), 'books' => $samples, 'site' => get_bloginfo( 'name' ) ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG ) . '</script>';
+		echo '<div class="pg-fx-intro"><span class="dashicons dashicons-search"></span><div><b>' . esc_html__( 'SEO & AI search', 'product-glide' ) . '</b><p>' . esc_html( 'Google আর AI (ChatGPT, Gemini ইত্যাদি) যেন সাইটটা ঠিকভাবে বোঝে, সেই সেটিং। ক্রেতা পেজে এর বেশিরভাগ দেখতে পান না; এগুলো সার্চ ইঞ্জিনের জন্য। Schema অংশগুলো Rank Math-এর সাথে কাজ করে।' ) . '</p></div></div>';
 
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Organization details', 'product-glide' ) . '</h3>';
-		$text( 'org_alt', __( 'Other names (comma separated)', 'product-glide' ) );
-		$area( 'org_desc', __( 'Description', 'product-glide' ), 3 );
-		$text( 'org_knows', __( 'Topics it knows about (comma separated)', 'product-glide' ) );
-		$text( 'org_area', __( 'Country served', 'product-glide' ), 'Bangladesh' );
+		/* ---------- Language ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'lang', 'icon' => 'translation', 'tone' => 'blue', 'auto' => true, 'on' => $has( 'html_lang', 'og_locale', 'schema_lang' ), 'preview' => true,
+				'title' => __( 'Site language', 'product-glide' ),
+				'desc' => 'সাইটটা বাংলায়, এটা Google আর ফেসবুককে জানায়। বাংলা সার্চে ঠিকঠাক আসতে সাহায্য করে।',
+			)
+		);
+		echo '<button type="button" class="pg-btn pg-btn-ghost pg-btn-sm" data-fill=\'' . esc_attr( wp_json_encode( array( $f( 'html_lang' ) => 'bn-BD', $f( 'og_locale' ) => 'bn_BD', $f( 'schema_lang' ) => 'bn-BD' ) ) ) . '\'><span class="dashicons dashicons-flag"></span>' . esc_html( 'বাংলা (বাংলাদেশ) বসিয়ে দিন' ) . '</button>';
+		echo '<div class="pg-grid pg-grid-3" style="margin-top:12px">';
+		PG_UI::text( $f( 'html_lang' ), $s['html_lang'], __( 'Page language', 'product-glide' ), array( 'ph' => 'bn-BD', 'attrs' => 'data-bind="lang"' ) );
+		PG_UI::text( $f( 'og_locale' ), $s['og_locale'], __( 'Facebook share language', 'product-glide' ), array( 'ph' => 'bn_BD', 'attrs' => 'data-bind="og"' ) );
+		PG_UI::text( $f( 'schema_lang' ), $s['schema_lang'], __( 'Schema language', 'product-glide' ), array( 'ph' => 'bn-BD' ) );
+		echo '</div>';
+		PG_UI::preview_open( __( 'In the page code', 'product-glide' ) );
+		echo '<pre class="pg-prev-code">&lt;html lang="<i data-out="lang" data-def="en-US"></i>"&gt;' . "\n" . '&lt;meta property="og:locale" content="<i data-out="og" data-def="en_US"></i>"&gt;</pre>';
+		PG_UI::card_close( true );
 
-		echo '<h3 class="pg-set-h">/llms.txt</h3>';
-		echo '<p class="pg-muted">' . esc_html__( 'A plain-text summary for AI assistants at yoursite/llms.txt. Products, pages and posts are read live, so it stays up to date by itself.', 'product-glide' ) . ' <a href="' . esc_url( home_url( '/llms.txt' ) ) . '" target="_blank" rel="noopener">' . esc_html__( 'Open', 'product-glide' ) . '</a></p>';
-		$check( 'llms_enabled', __( 'Serve /llms.txt', 'product-glide' ) );
+		/* ---------- Redirects ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'redirects', 'icon' => 'randomize', 'tone' => 'slate', 'auto' => true, 'on' => $has( 'redirects' ),
+				'title' => __( 'Redirects', 'product-glide' ),
+				'desc' => 'পুরোনো বা ভুল ঠিকানায় কেউ এলে সঠিক পেজে পাঠিয়ে দেয় (301)। ভাঙা লিংকের কারণে Google-এ র‍্যাংক হারায় না।',
+			)
+		);
+		echo '<div class="pg-rep" data-rep="redirects" data-target="pg-seo-redirects"></div>';
+		echo '<button type="button" class="pg-btn pg-btn-ghost pg-btn-sm" data-rep-add="redirects"><span class="dashicons dashicons-plus-alt2"></span>' . esc_html__( 'Add redirect', 'product-glide' ) . '</button>';
+		PG_UI::more_open( __( 'Edit as text', 'product-glide' ) );
+		PG_UI::area( $f( 'redirects' ), $s['redirects'], __( 'One per line: old => /new/', 'product-glide' ), array( 'id' => 'pg-seo-redirects', 'rows' => 4, 'code' => true, 'ph' => 'contact-us => /contact/' ) );
+		PG_UI::more_close();
+		PG_UI::card_close( false );
+
+		/* ---------- FAQ ---------- */
+		$faq_n = 0;
+		foreach ( self::faq_sets() as $list ) {
+			$faq_n += count( $list );
+		}
+		PG_UI::card_open(
+			array(
+				'id' => 'faq', 'icon' => 'editor-help', 'tone' => 'violet', 'auto' => true, 'on' => $faq_n > 0, 'preview' => true,
+				'count' => $faq_n ? sprintf( '%d Q', $faq_n ) : '',
+				'title' => __( 'FAQ for Google', 'product-glide' ),
+				'desc' => 'কোন পেজে কোন প্রশ্ন-উত্তর আছে, Google-কে জানায়। Google অনেক সময় সার্চ রেজাল্টেই প্রশ্নগুলো দেখায়, আর AI উত্তর দিতে এগুলো ব্যবহার করে।',
+			)
+		);
+		PG_UI::help( 'যে প্রশ্ন-উত্তর পেজে আগে থেকেই লেখা আছে, শুধু সেগুলোই দিন। পেজের ঠিকানার শেষ অংশটা (slug) লিখুন, যেমন mozhubd.com/about/ হলে about।' );
+		echo '<div class="pg-faq" data-faq data-target="pg-seo-faq"></div>';
+		echo '<button type="button" class="pg-btn pg-btn-ghost pg-btn-sm" data-faq-add><span class="dashicons dashicons-plus-alt2"></span>' . esc_html__( 'Add a page', 'product-glide' ) . '</button>';
+		PG_UI::more_open( __( 'Edit as text', 'product-glide' ) );
+		PG_UI::area( $f( 'faq' ), $s['faq'], __( 'A line [page-slug], then Q: and A: lines', 'product-glide' ), array( 'id' => 'pg-seo-faq', 'rows' => 8, 'code' => true, 'ph' => "[about]\nQ: How do I order?\nA: Order on the website or message us on WhatsApp." ) );
+		PG_UI::more_close();
+		PG_UI::preview_open( __( 'How Google may show it', 'product-glide' ) );
+		echo '<div class="pg-serp"><span class="pg-serp-url" data-out="faq-url"></span><b class="pg-serp-t">' . esc_html( get_bloginfo( 'name' ) ) . '</b><div class="pg-serp-q" data-out="faq-q"></div></div>';
+		echo '<div class="pg-prev-empty" data-out="faq-empty">' . esc_html( 'প্রশ্ন যোগ করলে এখানে দেখা যাবে।' ) . '</div>';
+		PG_UI::card_close( true );
+
+		/* ---------- Book schema ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'book', 'icon' => 'book-alt', 'tone' => 'amber', 'preview' => true,
+				'title' => __( 'Products are books', 'product-glide' ),
+				'desc' => 'প্রোডাক্টের বিবরণের টেবিল থেকে লেখক, ISBN, প্রকাশনী, পৃষ্ঠা পড়ে Google-কে জানায় এটা একটা বই। লেখক বা ISBN পাওয়া গেলেই শুধু বই হিসেবে দেখায়।',
+				'switch' => $f( 'book_schema' ), 'on' => ! empty( $s['book_schema'] ),
+			)
+		);
+		PG_UI::sub( __( 'Which table row is which', 'product-glide' ), 'বাঁয়ে টেবিলে যেভাবে লেখা আছে, ডানে সেটা কী' );
+		echo '<div class="pg-rep" data-rep="map" data-target="pg-seo-book_labels" data-opts=\'' . esc_attr( wp_json_encode( array( 'author' => 'Author', 'isbn' => 'ISBN', 'publisher' => 'Publisher', 'edition' => 'Edition', 'pages' => 'Pages', 'languages' => 'Languages' ) ) ) . '\'></div>';
+		echo '<button type="button" class="pg-btn pg-btn-ghost pg-btn-sm" data-rep-add="map"><span class="dashicons dashicons-plus-alt2"></span>' . esc_html__( 'Add row', 'product-glide' ) . '</button>';
+		echo '<div class="pg-field" style="margin-top:14px"><label>' . esc_html__( 'Book format', 'product-glide' ) . '</label><div class="pg-seg">';
+		foreach ( array( 'Paperback' => 'পেপারব্যাক', 'Hardcover' => 'হার্ডকভার', 'EBook' => 'ই-বুক' ) as $k => $l ) {
+			echo '<label><input type="radio" name="' . esc_attr( $f( 'book_format' ) ) . '" value="' . esc_attr( $k ) . '" ' . checked( $s['book_format'], $k, false ) . '><span>' . esc_html( $l ) . '</span></label>';
+		}
+		echo '</div></div>';
+		PG_UI::more_open();
+		PG_UI::area( $f( 'book_labels' ), $s['book_labels'], __( 'Table label = field', 'product-glide' ), array( 'id' => 'pg-seo-book_labels', 'rows' => 6, 'code' => true ) );
+		PG_UI::area( $f( 'book_langs' ), $s['book_langs'], __( 'Language word = code', 'product-glide' ), array( 'rows' => 4, 'code' => true, 'help' => 'টেবিলে "বাংলা" লেখা থাকলে Google-কে bn পাঠাবে, এরকম।' ) );
+		echo '<div class="pg-grid pg-grid-3">';
+		PG_UI::text( $f( 'book_author_meta' ), $s['book_author_meta'], __( 'Author custom field', 'product-glide' ), array( 'help' => 'টেবিলে না পেলে এখান থেকে নেয়।' ) );
+		PG_UI::text( $f( 'book_pub_meta' ), $s['book_pub_meta'], __( 'Publisher custom field', 'product-glide' ) );
+		PG_UI::text( $f( 'book_skip_cats' ), $s['book_skip_cats'], __( 'Set categories (IDs)', 'product-glide' ), array( 'help' => 'বইয়ের সেট/প্যাকেজ, একক বই নয়।' ) );
+		echo '</div>';
+		PG_UI::more_close();
+		PG_UI::preview_open( __( 'Check a product', 'product-glide' ), 'সেভ করা সেটিং দিয়ে পড়া' );
+		echo '<select class="pg-book-pick" data-book-pick></select><div class="pg-book-facts" data-out="book-facts"></div>';
+		PG_UI::card_close( true );
+
+		/* ---------- Organization ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'org', 'icon' => 'building', 'tone' => 'green', 'auto' => true, 'on' => $has( 'org_alt', 'org_desc', 'org_knows', 'org_area' ), 'preview' => true,
+				'title' => __( 'About the business', 'product-glide' ),
+				'desc' => 'আপনার প্রতিষ্ঠান কী, কোন বিষয়ে কাজ করে, কোন দেশে, এসব Google আর AI-কে জানায়। নাম দিয়ে সার্চ করলে সঠিক তথ্য আসে।',
+			)
+		);
+		PG_UI::text( $f( 'org_alt' ), $s['org_alt'], __( 'Other names', 'product-glide' ), array( 'help' => 'কমা দিয়ে আলাদা করুন। যেমন বাংলা আর ইংরেজি নাম।', 'attrs' => 'data-bind="org-alt"' ) );
+		PG_UI::area( $f( 'org_desc' ), $s['org_desc'], __( 'Short description', 'product-glide' ), array( 'rows' => 3, 'attrs' => 'data-bind="org-desc"' ) );
 		echo '<div class="pg-grid pg-grid-2">';
-		$text( 'llms_title', __( 'Title (first line)', 'product-glide' ) );
-		$text( 'llms_site_name', __( 'Site name used for %sitename% in SEO descriptions', 'product-glide' ) );
+		PG_UI::text( $f( 'org_knows' ), $s['org_knows'], __( 'Topics', 'product-glide' ), array( 'help' => 'কমা দিয়ে আলাদা।', 'attrs' => 'data-bind="org-knows"' ) );
+		PG_UI::text( $f( 'org_area' ), $s['org_area'], __( 'Country served', 'product-glide' ), array( 'ph' => 'Bangladesh', 'attrs' => 'data-bind="org-area"' ) );
 		echo '</div>';
-		$area( 'llms_summary', __( 'Summary (an empty line starts a new paragraph)', 'product-glide' ), 6 );
-		$text( 'llms_facts_h', __( 'Key facts heading', 'product-glide' ) );
-		$area( 'llms_facts', __( 'Key facts, one per line ({home} = website address, {shop} = shop address)', 'product-glide' ), 8 );
-		$check( 'llms_products', __( 'List products', 'product-glide' ) );
+		PG_UI::preview_open( __( 'What search engines learn', 'product-glide' ) );
+		echo '<div class="pg-kp"><b>' . esc_html( get_bloginfo( 'name' ) ) . '</b><small data-out="org-alt"></small><p data-out="org-desc"></p><div class="pg-kp-tags" data-out="org-knows"></div><span class="pg-kp-area" data-out="org-area"></span></div>';
+		PG_UI::card_close( true );
+
+		/* ---------- Reading style ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'read', 'icon' => 'editor-paragraph', 'tone' => 'slate', 'auto' => true, 'on' => $has( 'content_css' ),
+				'title' => __( 'Reading style for plain pages', 'product-glide' ),
+				'desc' => 'লেখা-ভিত্তিক পেজ আর ব্লগ পোস্টে পড়তে আরাম লাগে এমন ফন্ট আর দূরত্ব। মানুষ পেজে বেশিক্ষণ থাকলে Google সেটা ভালো চোখে দেখে।',
+			)
+		);
+		PG_UI::text( $f( 'content_pages' ), $s['content_pages'], __( 'Pages (slugs, comma separated)', 'product-glide' ), array( 'ph' => 'about, guide' ) );
+		PG_UI::toggle( $f( 'content_posts' ), ! empty( $s['content_posts'] ), __( 'Also blog posts and category pages', 'product-glide' ) );
+		PG_UI::area( $f( 'content_css' ), $s['content_css'], __( 'Style (CSS)', 'product-glide' ), array( 'rows' => 5, 'code' => true, 'help' => 'না জানলে যা আছে তাই রাখুন।' ) );
+		PG_UI::card_close( false );
+
+		/* ---------- llms.txt ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'llms', 'icon' => 'superhero-alt', 'tone' => 'rose', 'preview' => true,
+				'title' => __( 'Summary for AI assistants (/llms.txt)', 'product-glide' ),
+				'desc' => 'ChatGPT, Gemini, Perplexity-র মতো AI যেন আপনার দোকান, প্রোডাক্ট আর দাম ঠিকঠাক জানে। প্রোডাক্ট, পেজ আর পোস্ট নিজে থেকেই হালনাগাদ থাকে।',
+				'switch' => $f( 'llms_enabled' ), 'on' => ! empty( $s['llms_enabled'] ),
+			)
+		);
+		PG_UI::sub( __( 'Top of the file', 'product-glide' ) );
+		echo '<div class="pg-grid pg-grid-2">';
+		PG_UI::text( $f( 'llms_title' ), $s['llms_title'], __( 'Title', 'product-glide' ) );
+		PG_UI::text( $f( 'llms_site_name' ), $s['llms_site_name'], __( 'Site name', 'product-glide' ), array( 'help' => 'SEO বিবরণের %sitename% এর জায়গায় বসে।' ) );
+		echo '</div>';
+		PG_UI::area( $f( 'llms_summary' ), $s['llms_summary'], __( 'Summary', 'product-glide' ), array( 'rows' => 5, 'help' => 'ফাঁকা লাইন দিলে নতুন অনুচ্ছেদ।' ) );
+		PG_UI::sub( __( 'Key facts', 'product-glide' ), '{home} = ওয়েবসাইট, {shop} = শপ পেজের ঠিকানা' );
+		PG_UI::text( $f( 'llms_facts_h' ), $s['llms_facts_h'], __( 'Heading', 'product-glide' ) );
+		PG_UI::area( $f( 'llms_facts' ), $s['llms_facts'], __( 'One fact per line', 'product-glide' ), array( 'rows' => 6 ) );
+		PG_UI::sub( __( 'What to list', 'product-glide' ) );
+		PG_UI::toggle( $f( 'llms_products' ), ! empty( $s['llms_products'] ), __( 'Products with prices', 'product-glide' ), 'বই হলে লেখক আর পৃষ্ঠাসংখ্যাও।' );
+		PG_UI::toggle( $f( 'llms_cats' ), ! empty( $s['llms_cats'] ), __( 'Blog categories', 'product-glide' ) );
+		echo '<div class="pg-grid pg-grid-2">';
+		PG_UI::text( $f( 'llms_pages' ), $s['llms_pages'], __( 'Pages to list (slugs)', 'product-glide' ), array( 'ph' => 'about, guide' ) );
+		PG_UI::text( $f( 'llms_posts' ), $s['llms_posts'], __( 'Latest blog posts', 'product-glide' ), array( 'help' => '০ = একটাও না।', 'attrs' => 'inputmode="numeric"' ) );
+		echo '</div>';
+		PG_UI::more_open( __( 'Headings and small words', 'product-glide' ) );
 		echo '<div class="pg-grid pg-grid-3">';
-		$text( 'llms_products_h', __( 'Products heading', 'product-glide' ) );
-		$text( 'llms_author_label', __( 'Word before the author', 'product-glide' ) );
-		$text( 'llms_pages_label', __( 'Word after the page count', 'product-glide' ) );
-		echo '</div><div class="pg-grid pg-grid-2">';
-		$text( 'llms_pages', __( 'Pages to list (slugs, comma separated)', 'product-glide' ) );
-		$text( 'llms_pages_h', __( 'Pages heading', 'product-glide' ) );
+		PG_UI::text( $f( 'llms_products_h' ), $s['llms_products_h'], __( 'Products heading', 'product-glide' ) );
+		PG_UI::text( $f( 'llms_author_label' ), $s['llms_author_label'], __( 'Word before the author', 'product-glide' ) );
+		PG_UI::text( $f( 'llms_pages_label' ), $s['llms_pages_label'], __( 'Word after the page count', 'product-glide' ) );
+		PG_UI::text( $f( 'llms_pages_h' ), $s['llms_pages_h'], __( 'Pages heading', 'product-glide' ) );
+		PG_UI::text( $f( 'llms_cats_h' ), $s['llms_cats_h'], __( 'Categories heading', 'product-glide' ) );
+		PG_UI::text( $f( 'llms_posts_h' ), $s['llms_posts_h'], __( 'Posts heading', 'product-glide' ) );
 		echo '</div>';
-		$check( 'llms_cats', __( 'List blog categories', 'product-glide' ) );
-		echo '<div class="pg-grid pg-grid-3">';
-		$text( 'llms_cats_h', __( 'Categories heading', 'product-glide' ) );
-		$text( 'llms_posts', __( 'Latest posts to list (0 = none)', 'product-glide' ) );
-		$text( 'llms_posts_h', __( 'Posts heading', 'product-glide' ) );
-		echo '</div>';
+		PG_UI::more_close();
+		PG_UI::preview_open( __( 'The live file', 'product-glide' ) );
+		if ( ! empty( $s['llms_enabled'] ) ) {
+			echo '<div class="pg-llms-bar"><a class="pg-btn pg-btn-ghost pg-btn-sm" href="' . esc_url( home_url( '/llms.txt' ) ) . '" target="_blank" rel="noopener"><span class="dashicons dashicons-external"></span>' . esc_html__( 'Open', 'product-glide' ) . '</a><button type="button" class="pg-btn pg-btn-ghost pg-btn-sm" data-llms-load="' . esc_url( home_url( '/llms.txt' ) ) . '"><span class="dashicons dashicons-update"></span>' . esc_html__( 'Show here', 'product-glide' ) . '</button></div><pre class="pg-prev-code pg-llms-out" data-out="llms" hidden></pre>';
+		} else {
+			echo '<div class="pg-prev-empty">' . esc_html( 'চালু করে সেভ করলে এখানে ফাইলটা দেখা যাবে।' ) . '</div>';
+		}
+		PG_UI::card_close( true );
 	}
 
 	/* =========================================================

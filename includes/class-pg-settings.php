@@ -289,9 +289,12 @@ class PG_Settings {
 			<?php if ( isset( $_GET['updated'] ) ) : // phpcs:ignore ?>
 				<div class="pg-alert pg-alert-ok"><?php esc_html_e( 'Settings saved.', 'product-glide' ); ?></div>
 			<?php endif; ?>
-			<div class="pg-tabs">
+			<?php
+			$icons = array( 'general' => 'admin-generic', 'invoice' => 'media-document', 'steadfast' => 'car', 'carrybee' => 'car', 'fraud' => 'shield', 'whatsapp' => 'format-chat', 'ai' => 'visibility', 'profit' => 'chart-line', 'leads' => 'clipboard', 'store' => 'store', 'seo' => 'search', 'updates' => 'update' );
+			?>
+			<div class="pg-tabs pg-settings-tabs">
 				<?php foreach ( $tabs as $k => $label ) : ?>
-					<a class="pg-tab <?php echo $k === $tab ? 'is-active' : ''; ?>" href="<?php echo esc_url( add_query_arg( array( 'page' => 'pg-settings', 'tab' => $k ), admin_url( 'admin.php' ) ) ); ?>"><?php echo esc_html( $label ); ?></a>
+					<a class="pg-tab <?php echo $k === $tab ? 'is-active' : ''; ?>" href="<?php echo esc_url( add_query_arg( array( 'page' => 'pg-settings', 'tab' => $k ), admin_url( 'admin.php' ) ) ); ?>"><span class="dashicons dashicons-<?php echo esc_attr( isset( $icons[ $k ] ) ? $icons[ $k ] : 'admin-generic' ); ?>"></span><?php echo esc_html( $label ); ?></a>
 				<?php endforeach; ?>
 			</div>
 			<?php
@@ -429,7 +432,7 @@ class PG_Settings {
 						<div class="pg-field"><label for="pg-inv_address"><?php esc_html_e( 'Address', 'product-glide' ); ?></label><textarea id="pg-inv_address" name="inv_address" rows="3" placeholder="<?php echo esc_attr( $auto['address'] ); ?>"><?php echo esc_textarea( $s['inv_address'] ); ?></textarea></div>
 						<?php
 						self::field_textarea( 'invoice_footer', __( 'Invoice footer text', 'product-glide' ), $s );
-						echo '<p class="pg-muted">' . esc_html__( 'Mozhu design back sheet: the QR code shows whatever you type here. A link opens as a link when scanned; any other text shows as text. Empty = the website address.', 'product-glide' ) . '<\/p>';
+						echo '<p class="pg-muted">' . esc_html__( 'Mozhu design back sheet: the QR code shows whatever you type here. A link opens as a link when scanned; any other text shows as text. Empty = the website address.', 'product-glide' ) . '</p>';
 						self::field_textarea( 'inv_qr', __( 'QR code content (link or text)', 'product-glide' ), $s );
 						self::field_text( 'inv_qr_label', __( 'Text under the QR code', 'product-glide' ), $s );
 						break;

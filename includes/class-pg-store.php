@@ -137,101 +137,183 @@ class PG_Store {
 		do_action( 'litespeed_purge_all' );
 	}
 
-	private static function product_options() {
+	/** id => [name, price, image] for the pickers and previews. */
+	private static function product_data() {
 		$list = array();
 		foreach ( wc_get_products( array( 'status' => 'publish', 'limit' => -1, 'type' => array( 'simple' ), 'orderby' => 'title', 'order' => 'ASC' ) ) as $p ) {
-			$price                  = $p->get_price();
-			$list[ $p->get_id() ] = $p->get_name() . ( '' !== $price ? ' (৳' . $price . ')' : '' );
+			$img                  = wp_get_attachment_image_url( $p->get_image_id(), 'thumbnail' );
+			$list[ $p->get_id() ] = array(
+				'n' => $p->get_name(),
+				'p' => '' !== $p->get_price() ? (float) $p->get_price() : 0,
+				'i' => $img ? $img : wc_placeholder_img_src( 'thumbnail' ),
+			);
 		}
 		return $list;
 	}
 
-	/** Settings → Store tab (inside the Product Glide settings form). */
+	/** Settings → Store & Offers tab (inside the Product Glide settings form). */
 	public static function render_settings() {
 		$s     = self::all();
-		$prods = self::product_options();
+		$data  = self::product_data();
 		$n     = self::OPT;
-		$text  = function ( $k, $label, $ph = '' ) use ( $s, $n ) {
-			printf( '<div class="pg-field"><label for="pg-st-%1$s">%2$s</label><input type="text" id="pg-st-%1$s" name="%3$s[%1$s]" value="%4$s" placeholder="%5$s"></div>', esc_attr( $k ), esc_html( $label ), esc_attr( $n ), esc_attr( $s[ $k ] ), esc_attr( $ph ) );
+		$f     = function ( $k ) use ( $n ) {
+			return $n . '[' . $k . ']';
 		};
-		$area  = function ( $k, $label, $ph = '' ) use ( $s, $n ) {
-			printf( '<div class="pg-field"><label for="pg-st-%1$s">%2$s</label><textarea id="pg-st-%1$s" name="%3$s[%1$s]" rows="3" placeholder="%5$s">%4$s</textarea></div>', esc_attr( $k ), esc_html( $label ), esc_attr( $n ), esc_textarea( $s[ $k ] ), esc_attr( $ph ) );
-		};
-		$check = function ( $k, $label ) use ( $s, $n ) {
-			printf( '<div class="pg-field"><label class="pg-check"><input type="checkbox" name="%1$s[%2$s]" value="1" %3$s> %4$s</label></div>', esc_attr( $n ), esc_attr( $k ), checked( ! empty( $s[ $k ] ), true, false ), esc_html( $label ) );
-		};
-		$pick  = function ( $name, $selected, $multiple ) use ( $prods ) {
+		$pick  = function ( $name, $selected, $multiple, $attrs = '' ) use ( $data ) {
 			$selected = array_map( 'absint', (array) $selected );
-			echo '<select name="' . esc_attr( $name ) . '"' . ( $multiple ? ' multiple size="7" style="min-height:150px"' : '' ) . '>';
+			echo '<select name="' . esc_attr( $name ) . '"' . ( $multiple ? ' multiple size="7"' : '' ) . ' ' . $attrs . '>'; // phpcs:ignore
 			if ( ! $multiple ) {
 				echo '<option value="0">' . esc_html__( '— choose a product —', 'product-glide' ) . '</option>';
 			}
-			foreach ( $prods as $id => $label ) {
-				echo '<option value="' . esc_attr( $id ) . '" ' . selected( in_array( (int) $id, $selected, true ), true, false ) . '>' . esc_html( $label ) . '</option>';
+			foreach ( $data as $id => $d ) {
+				echo '<option value="' . esc_attr( $id ) . '" ' . selected( in_array( (int) $id, $selected, true ), true, false ) . '>' . esc_html( $d['n'] . ( $d['p'] ? ' (৳' . $d['p'] . ')' : '' ) ) . '</option>';
 			}
 			echo '</select>';
 		};
 
-		echo '<p class="pg-muted">' . esc_html__( 'Everything here is off or empty until you set it. After saving, the page cache is cleared so customers see the change.', 'product-glide' ) . '</p>';
+		echo '<script type="application/json" id="pg-ui-data">' . wp_json_encode( array( 'products' => $data, 'home' => home_url( '/' ) ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG ) . '</script>';
+		echo '<div class="pg-fx-intro"><span class="dashicons dashicons-store"></span><div><b>' . esc_html__( 'Store & Offers', 'product-glide' ) . '</b><p>' . esc_html( 'চেকআউট আর প্রোডাক্ট পেজে যা দেখাবে, এখান থেকে ঠিক করুন। প্রতিটা অংশ খুললে ডানে দেখবেন ক্রেতা ঠিক কেমন দেখবে। সবকিছু বন্ধ থাকে যতক্ষণ না আপনি চালু করেন, আর সেভ করলে সাইটের ক্যাশ নিজে থেকেই পরিষ্কার হয়।' ) . '</p></div></div>';
 
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Add-on at checkout', 'product-glide' ) . '</h3>';
-		echo '<p class="pg-muted">' . esc_html__( 'A tick box above the order button. Ticking it adds the product to the order, unticking removes it. It is not shown when the product is already in the cart.', 'product-glide' ) . '</p>';
-		$check( 'bump_enabled', __( 'Show the add-on at checkout', 'product-glide' ) );
+		/* ---------- Add-on at checkout ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'bump', 'icon' => 'cart', 'tone' => 'green', 'preview' => true,
+				'title' => __( 'Add-on at checkout', 'product-glide' ),
+				'desc' => 'অর্ডার বাটনের ঠিক উপরে একটা টিক বক্স: "সাথে এটাও নিন"। এক টিকে বাড়তি একটা প্রোডাক্ট অর্ডারে যোগ হয়।',
+				'switch' => $f( 'bump_enabled' ), 'on' => ! empty( $s['bump_enabled'] ),
+			)
+		);
 		echo '<div class="pg-field"><label>' . esc_html__( 'Product', 'product-glide' ) . '</label>';
-		$pick( $n . '[bump_product]', $s['bump_product'], false );
+		$pick( $f( 'bump_product' ), $s['bump_product'], false, 'data-bump-product' );
+		echo '<small class="pg-fx-hint">' . esc_html( 'কম দামের, সব অর্ডারের সাথে মানায় এমন জিনিস ভালো কাজ করে। প্রোডাক্টটা আগে থেকেই কার্টে থাকলে বক্সটা দেখায় না।' ) . '</small></div>';
+		echo '<div class="pg-grid pg-grid-2">';
+		PG_UI::text( $f( 'bump_price' ), $s['bump_price'], __( 'Offer price', 'product-glide' ), array( 'prefix' => '৳', 'ph' => __( 'Own price', 'product-glide' ), 'help' => 'খালি রাখলে প্রোডাক্টের নিজের দাম।', 'attrs' => 'inputmode="decimal" data-bump-price' ) );
+		PG_UI::text( $f( 'bump_title' ), $s['bump_title'], __( 'Heading', 'product-glide' ), array( 'attrs' => 'data-bind="bump-title"' ) );
 		echo '</div>';
-		$text( 'bump_price', __( 'Offer price (BDT) — empty = the product\'s own price', 'product-glide' ) );
-		$text( 'bump_title', __( 'Heading', 'product-glide' ) );
-		$area( 'bump_text', __( 'Small text under the product name', 'product-glide' ) );
+		PG_UI::area( $f( 'bump_text' ), $s['bump_text'], __( 'Small text under the product', 'product-glide' ), array( 'rows' => 2, 'attrs' => 'data-bind="bump-text"' ) );
+		PG_UI::preview_open( '', 'চেকআউটে অর্ডার বাটনের উপরে' );
+		echo '<div class="pg-prev pg-prev-bump" data-prev="bump"><label class="pg-bump-row"><input type="checkbox" tabindex="-1"><img class="pg-bump-img" alt="" data-out="bump-img"><span class="pg-bump-txt"><b data-out="bump-title"></b><span data-out="bump-name"></span><span class="pg-bump-price" data-out="bump-price"></span><span class="pg-bump-sub" data-out="bump-text"></span></span></label></div>';
+		echo '<div class="pg-prev-empty" data-prev-empty="bump">' . esc_html( 'একটা প্রোডাক্ট বেছে নিন, এখানে দেখা যাবে।' ) . '</div>';
+		PG_UI::card_close( true );
 
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Bundles', 'product-glide' ) . '</h3>';
-		echo '<p class="pg-muted">' . esc_html__( 'Pick two or more products and one total price. Each product\'s page shows a box with the set; its button puts every product in the cart and opens the checkout. The bundle price applies only while the whole set is in the cart. Hold Ctrl (Cmd on a Mac) to pick more than one product. The box can also be placed anywhere with [pg_bundles] or [pg_bundles product="123"].', 'product-glide' ) . '</p>';
+		/* ---------- Bundles ---------- */
+		$active = 0;
+		foreach ( $s['bundles'] as $b ) {
+			$active += ! empty( $b['enabled'] ) ? 1 : 0;
+		}
+		PG_UI::card_open(
+			array(
+				'id' => 'bundles', 'icon' => 'products', 'tone' => 'violet',
+				'title' => __( 'Bundles', 'product-glide' ),
+				'desc' => 'দুই বা তার বেশি প্রোডাক্ট একসাথে এক দামে। সেটের প্রতিটা প্রোডাক্টের পেজে একটা বক্স দেখায়, বাটনে চাপলে পুরো সেট কার্টে গিয়ে চেকআউট খোলে।',
+				'on' => $active > 0, 'count' => sprintf( '%d / %d', $active, self::MAX_BUNDLES ), 'badge' => false,
+			)
+		);
+		PG_UI::steps( array( 'প্রোডাক্টগুলো বেছে নিন (অন্তত ২টা)', 'পুরো সেটের দাম লিখুন, পাশে দেখবেন ক্রেতা কত বাঁচাবে', 'সুইচ চালু করে সেভ করুন' ) );
 		foreach ( $s['bundles'] as $i => $b ) {
-			echo '<div class="pg-field" style="border:1px solid #e5e7eb;border-radius:10px;padding:12px">';
-			echo '<label class="pg-check"><input type="checkbox" name="' . esc_attr( $n ) . '[bundles][' . (int) $i . '][enabled]" value="1" ' . checked( ! empty( $b['enabled'] ), true, false ) . '> <b>' . esc_html( sprintf( /* translators: number */ __( 'Bundle %d', 'product-glide' ), $i + 1 ) ) . '</b> — ' . esc_html__( 'show on the site', 'product-glide' ) . '</label>';
-			echo '<div class="pg-grid pg-grid-2" style="margin-top:8px">';
-			echo '<div class="pg-field"><label>' . esc_html__( 'Name', 'product-glide' ) . '</label><input type="text" name="' . esc_attr( $n ) . '[bundles][' . (int) $i . '][title]" value="' . esc_attr( $b['title'] ) . '"></div>';
-			echo '<div class="pg-field"><label>' . esc_html__( 'Bundle total price (BDT)', 'product-glide' ) . '</label><input type="text" name="' . esc_attr( $n ) . '[bundles][' . (int) $i . '][price]" value="' . esc_attr( $b['price'] ) . '"></div>';
-			echo '</div><div class="pg-field"><label>' . esc_html__( 'Products', 'product-glide' ) . '</label>';
-			$pick( $n . '[bundles][' . $i . '][products][]', $b['products'], true );
+			$base = $n . '[bundles][' . (int) $i . ']';
+			$on   = ! empty( $b['enabled'] );
+			$used = '' !== $b['title'] || $b['products'] || '' !== $b['price'];
+			echo '<div class="pg-bx' . ( $on ? ' is-on' : '' ) . ( $used || 0 === $i ? '' : ' is-empty' ) . '" data-bundle="' . (int) ( $i + 1 ) . '">';
+			echo '<div class="pg-bx-head"><span class="pg-bx-num">' . (int) ( $i + 1 ) . '</span><b data-out="bx-name">' . esc_html( '' !== $b['title'] ? $b['title'] : sprintf( /* translators: number */ __( 'Bundle %d', 'product-glide' ), $i + 1 ) ) . '</b>';
+			echo '<span class="pg-bx-save" data-out="bx-save"></span>';
+			echo '<label class="pg-switch pg-switch-sm" title="' . esc_attr__( 'Show on the site', 'product-glide' ) . '"><input type="checkbox" name="' . esc_attr( $base . '[enabled]' ) . '" value="1" data-bx-switch ' . checked( $on, true, false ) . '><i></i></label></div>';
+			echo '<div class="pg-bx-body"><div class="pg-bx-main">';
+			echo '<div class="pg-grid pg-grid-2">';
+			PG_UI::text( $base . '[title]', $b['title'], __( 'Name shown to customers', 'product-glide' ), array( 'ph' => 'একসাথে নিন', 'attrs' => 'data-bx-title' ) );
+			PG_UI::text( $base . '[price]', $b['price'], __( 'Price for the whole set', 'product-glide' ), array( 'prefix' => '৳', 'attrs' => 'inputmode="decimal" data-bx-price' ) );
+			echo '</div><div class="pg-field"><label>' . esc_html__( 'Products in the set', 'product-glide' ) . '</label>';
+			$pick( $base . '[products][]', $b['products'], true, 'data-bx-products class="pg-pick-src"' );
+			echo '<small class="pg-fx-hint" data-out="bx-sum"></small></div>';
+			echo '<div class="pg-bx-tools"><button type="button" class="pg-btn pg-btn-ghost pg-btn-sm" data-copy="' . esc_attr( add_query_arg( 'pg_bundle', $i + 1, home_url( '/' ) ) ) . '"><span class="dashicons dashicons-admin-links"></span>' . esc_html__( 'Copy order link', 'product-glide' ) . '</button>';
+			echo '<button type="button" class="pg-btn pg-btn-ghost pg-btn-sm" data-bx-sc data-copy="[pg_bundles]"><span class="dashicons dashicons-shortcode"></span>' . esc_html__( 'Copy shortcode', 'product-glide' ) . '</button>';
+			echo '<small class="pg-fx-hint">' . esc_html( 'লিংকটা ফেসবুক পোস্ট বা বিজ্ঞাপনে দিলে এক ক্লিকে পুরো সেট কার্টে যায়।' ) . '</small></div>';
+			echo '</div><div class="pg-bx-prev"><div class="pg-prev-h"><span class="dashicons dashicons-visibility"></span> ' . esc_html__( 'On each product page', 'product-glide' ) . '</div>';
+			echo '<div class="pg-prev pg-prev-bundle"><div class="pg-bundle"><b class="pg-bundle-t" data-out="bx-title"></b><span class="pg-bundle-i" data-out="bx-items"></span><span class="pg-bundle-p" data-out="bx-price"></span><a class="pg-bundle-b">এই সেটটা অর্ডার করুন</a></div></div>';
+			echo '<div class="pg-prev-empty" data-out="bx-empty">' . esc_html( 'অন্তত ২টা প্রোডাক্ট আর দাম দিলে এখানে দেখা যাবে।' ) . '</div>';
+			echo '</div></div></div>';
+		}
+		echo '<button type="button" class="pg-btn pg-btn-ghost pg-bx-add" data-bx-add><span class="dashicons dashicons-plus-alt2"></span>' . esc_html__( 'Add another bundle', 'product-glide' ) . '</button>';
+		PG_UI::card_close( false );
+
+		/* ---------- Returning-buyer discount ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'ret', 'icon' => 'heart', 'tone' => 'rose', 'preview' => true,
+				'title' => __( 'Returning-buyer discount', 'product-glide' ),
+				'desc' => 'চেকআউটে লেখা মোবাইল নম্বরে আগে কোনো অর্ডার ডেলিভারি হয়ে থাকলে অর্ডারে নিজে থেকেই ছাড় যোগ হয়। কাউকে কোনো মেসেজ যায় না।',
+				'switch' => $f( 'ret_enabled' ), 'on' => ! empty( $s['ret_enabled'] ),
+			)
+		);
+		echo '<div class="pg-grid pg-grid-2">';
+		PG_UI::text( $f( 'ret_amount' ), $s['ret_amount'], __( 'Discount', 'product-glide' ), array( 'prefix' => '৳', 'attrs' => 'inputmode="decimal" data-ret-amount' ) );
+		PG_UI::text( $f( 'ret_min' ), $s['ret_min'], __( 'Minimum order', 'product-glide' ), array( 'prefix' => '৳', 'ph' => __( 'Any order', 'product-glide' ), 'help' => 'শুধু প্রোডাক্টের দাম ধরে। খালি = সব অর্ডারে।', 'attrs' => 'inputmode="decimal" data-ret-min' ) );
+		echo '</div>';
+		PG_UI::text( $f( 'ret_label' ), $s['ret_label'], __( 'Name of the discount line', 'product-glide' ), array( 'attrs' => 'data-bind="ret-label"' ) );
+		PG_UI::text( $f( 'ret_hint' ), $s['ret_hint'], __( 'Hint under the phone field', 'product-glide' ), array( 'ph' => 'আগে অর্ডার করে থাকলে এই নম্বরে ছাড় পাবেন', 'help' => 'খালি রাখলে কিছু দেখায় না।', 'attrs' => 'data-bind="ret-hint"' ) );
+		PG_UI::preview_open( '', 'আগের ক্রেতা নম্বর লিখলে চেকআউটে' );
+		echo '<div class="pg-prev pg-prev-co"><div class="pg-mock-f"><span class="pg-mock-l">' . esc_html( '' !== $s['label_phone'] ? $s['label_phone'] : 'Phone' ) . '</span><span class="pg-mock-i">01XXXXXXXXX</span><small data-out="ret-hint"></small></div>';
+		echo '<div class="pg-mock-sum"><div><span>' . esc_html( 'প্রোডাক্ট' ) . '</span><span>৳১,২০০</span></div><div class="is-disc"><span data-out="ret-label"></span><span data-out="ret-amount"></span></div><div><span>' . esc_html( 'ডেলিভারি' ) . '</span><span>৳৬০</span></div><div class="is-total"><span>' . esc_html( 'মোট' ) . '</span><span data-out="ret-total"></span></div></div></div>';
+		PG_UI::card_close( true );
+
+		/* ---------- Checkout form text ---------- */
+		$lab = '' !== $s['label_name'] . $s['ph_name'] . $s['label_phone'] . $s['ph_phone'] . $s['label_address'] . $s['ph_address'] . $s['hide_selectors'] || ! empty( $s['hide_atc_notice'] );
+		PG_UI::card_open(
+			array(
+				'id' => 'fields', 'icon' => 'edit', 'tone' => 'blue', 'preview' => true, 'auto' => true, 'on' => $lab,
+				'title' => __( 'Checkout form text', 'product-glide' ),
+				'desc' => 'নাম, মোবাইল আর ঠিকানার ঘরের লেখা নিজের মতো করুন, যেন ক্রেতা বুঝে সহজে পূরণ করেন। খালি রাখলে এখন যা আছে তাই থাকে।',
+			)
+		);
+		foreach ( array( 'name' => array( __( 'Name', 'product-glide' ), 'আপনার নাম' ), 'phone' => array( __( 'Mobile number', 'product-glide' ), '01XXXXXXXXX' ), 'address' => array( __( 'Address', 'product-glide' ), 'বাসা, রোড, এলাকা, থানা, জেলা' ) ) as $k => $l ) {
+			echo '<div class="pg-fx-pair"><span class="pg-fx-pair-h">' . esc_html( $l[0] ) . '</span><div class="pg-grid pg-grid-2">';
+			PG_UI::text( $f( 'label_' . $k ), $s[ 'label_' . $k ], __( 'Label', 'product-glide' ), array( 'ph' => $l[0], 'attrs' => 'data-bind="lab-' . $k . '"' ) );
+			PG_UI::text( $f( 'ph_' . $k ), $s[ 'ph_' . $k ], __( 'Hint inside the box', 'product-glide' ), array( 'ph' => $l[1], 'attrs' => 'data-bind="ph-' . $k . '"' ) );
 			echo '</div></div>';
 		}
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Returning-buyer discount', 'product-glide' ) . '</h3>';
-		echo '<p class="pg-muted">' . esc_html__( 'When the mobile number typed at checkout already has a completed order on this site, this discount is added to the order by itself. Nothing is sent to anyone.', 'product-glide' ) . '</p>';
-		$check( 'ret_enabled', __( 'Give the discount', 'product-glide' ) );
-		echo '<div class="pg-grid pg-grid-2">';
-		$text( 'ret_amount', __( 'Discount (BDT)', 'product-glide' ) );
-		$text( 'ret_min', __( 'Only for orders of at least (BDT, products only) — empty = every order', 'product-glide' ) );
-		echo '</div>';
-		$text( 'ret_label', __( 'Discount line name in the order', 'product-glide' ) );
-		$text( 'ret_hint', __( 'Small hint under the phone field (empty = hidden)', 'product-glide' ) );
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Checkout fields', 'product-glide' ) . '</h3>';
-		echo '<p class="pg-muted">' . esc_html__( 'Empty = keep what the checkout shows now.', 'product-glide' ) . '</p>';
-		echo '<div class="pg-grid pg-grid-2">';
-		$text( 'label_name', __( 'Name: label', 'product-glide' ) );
-		$text( 'ph_name', __( 'Name: placeholder', 'product-glide' ) );
-		$text( 'label_phone', __( 'Phone: label', 'product-glide' ) );
-		$text( 'ph_phone', __( 'Phone: placeholder', 'product-glide' ) );
-		$text( 'label_address', __( 'Address: label', 'product-glide' ) );
-		$text( 'ph_address', __( 'Address: placeholder', 'product-glide' ) );
-		echo '</div>';
-		$check( 'hide_atc_notice', __( 'Hide the "added to your cart" notice on the checkout page', 'product-glide' ) );
-		$area( 'hide_selectors', __( 'Hide these elements on the checkout (one CSS selector per line)', 'product-glide' ), '.some-block' );
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Note above the order button', 'product-glide' ) . '</h3>';
-		$check( 'note_enabled', __( 'Show the note', 'product-glide' ) );
-		$text( 'note_title', __( 'Bold first line', 'product-glide' ) );
-		$area( 'note_body', __( 'Text', 'product-glide' ) );
-		$area( 'note_ship', __( 'Delivery line (shown under a thin line, empty = hidden)', 'product-glide' ) );
-
-		echo '<h3 class="pg-set-h">' . esc_html__( 'Product page note look', 'product-glide' ) . '</h3>';
-		echo '<div class="pg-field"><label>' . esc_html__( 'Style of the "Important note" box (Incomplete & Checkout → Product page)', 'product-glide' ) . '</label><select name="' . esc_attr( $n ) . '[pp_note_style]">';
-		foreach ( array( 'warm' => __( 'Warm (yellow)', 'product-glide' ), 'calm' => __( 'Calm (grey)', 'product-glide' ) ) as $k => $l ) {
-			echo '<option value="' . esc_attr( $k ) . '" ' . selected( $s['pp_note_style'], $k, false ) . '>' . esc_html( $l ) . '</option>';
+		PG_UI::toggle( $f( 'hide_atc_notice' ), ! empty( $s['hide_atc_notice'] ), __( 'Hide the "added to your cart" message on the checkout', 'product-glide' ), 'চেকআউটের উপরে সবুজ লাইনটা আর দেখাবে না, পেজ পরিষ্কার লাগে।' );
+		PG_UI::more_open( __( 'Advanced: hide parts of the checkout', 'product-glide' ) );
+		PG_UI::area( $f( 'hide_selectors' ), $s['hide_selectors'], __( 'CSS selectors to hide, one per line', 'product-glide' ), array( 'ph' => '.some-block', 'code' => true, 'help' => 'চেকআউট পেজের যে অংশ লুকাতে চান, তার CSS selector। না জানলে খালি রাখুন।' ) );
+		PG_UI::more_close();
+		PG_UI::preview_open( '', 'চেকআউটের ফর্ম' );
+		echo '<div class="pg-prev pg-prev-co">';
+		foreach ( array( 'name' => array( 'First name', '' ), 'phone' => array( 'Phone', '' ), 'address' => array( 'Street address', 'House number and street name' ) ) as $k => $def ) {
+			echo '<div class="pg-mock-f"><span class="pg-mock-l" data-out="lab-' . esc_attr( $k ) . '" data-def="' . esc_attr( $def[0] ) . '"></span><span class="pg-mock-i" data-out="ph-' . esc_attr( $k ) . '" data-def="' . esc_attr( $def[1] ) . '"></span></div>';
 		}
-		echo '</select></div>';
+		echo '</div>';
+		PG_UI::card_close( true );
+
+		/* ---------- Note above the order button ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'note', 'icon' => 'megaphone', 'tone' => 'amber', 'preview' => true,
+				'title' => __( 'Note above the order button', 'product-glide' ),
+				'desc' => 'অর্ডার করার ঠিক আগে ছোট একটা ভরসার কথা: যেমন "আগে টাকা লাগবে না, পণ্য হাতে পেয়ে দাম দিন"।',
+				'switch' => $f( 'note_enabled' ), 'on' => ! empty( $s['note_enabled'] ),
+			)
+		);
+		PG_UI::text( $f( 'note_title' ), $s['note_title'], __( 'Bold first line', 'product-glide' ), array( 'attrs' => 'data-bind="note-title"' ) );
+		PG_UI::area( $f( 'note_body' ), $s['note_body'], __( 'Text', 'product-glide' ), array( 'rows' => 3, 'attrs' => 'data-bind="note-body"' ) );
+		PG_UI::area( $f( 'note_ship' ), $s['note_ship'], __( 'Delivery line', 'product-glide' ), array( 'rows' => 2, 'help' => 'নিচে আলাদা লাইনে দেখায়। খালি = লুকানো।', 'attrs' => 'data-bind="note-ship"' ) );
+		PG_UI::preview_open( '', 'অর্ডার বাটনের উপরে' );
+		echo '<div class="pg-prev"><div class="pg-co-note"><b data-out="note-title"></b><span data-out="note-body"></span><span class="pg-co-ship" data-out="note-ship"></span></div><span class="pg-mock-btn">' . esc_html( 'অর্ডার কনফার্ম করুন' ) . '</span></div>';
+		PG_UI::card_close( true );
+
+		/* ---------- Product page note look ---------- */
+		PG_UI::card_open(
+			array(
+				'id' => 'ppnote', 'icon' => 'art', 'tone' => 'slate', 'badge' => false,
+				'title' => __( 'Product page note look', 'product-glide' ),
+				'desc' => 'প্রোডাক্ট পেজের "গুরুত্বপূর্ণ তথ্য" বক্সটা কেমন রঙে দেখাবে। লেখাটা Incomplete & Checkout ট্যাবে বদলান।',
+			)
+		);
+		echo '<div class="pg-choice">';
+		foreach ( array( 'warm' => array( __( 'Warm', 'product-glide' ), 'হলুদ, চোখে পড়ে বেশি' ), 'calm' => array( __( 'Calm', 'product-glide' ), 'হালকা ধূসর, শান্ত' ) ) as $k => $l ) {
+			echo '<label class="pg-choice-i"><input type="radio" name="' . esc_attr( $f( 'pp_note_style' ) ) . '" value="' . esc_attr( $k ) . '" ' . checked( $s['pp_note_style'], $k, false ) . '>';
+			echo '<span class="pg-choice-card"><span class="pg-mini-note is-' . esc_attr( $k ) . '"><b>' . esc_html( 'গুরুত্বপূর্ণ তথ্য' ) . '</b><i></i><i></i></span><b>' . esc_html( $l[0] ) . '</b><small>' . esc_html( $l[1] ) . '</small></span></label>';
+		}
+		echo '</div>';
+		PG_UI::card_close( false );
 	}
 
 	/* =========================================================

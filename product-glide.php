@@ -21,6 +21,7 @@ define( 'PG_URL', plugin_dir_url( __FILE__ ) );
 require_once PG_DIR . 'includes/class-pg-helpers.php';
 require_once PG_DIR . 'includes/class-pg-install.php';
 require_once PG_DIR . 'includes/class-pg-settings.php';
+require_once PG_DIR . 'includes/class-pg-ui.php';
 require_once PG_DIR . 'includes/class-pg-statuses.php';
 require_once PG_DIR . 'includes/class-pg-steadfast-api.php';
 require_once PG_DIR . 'includes/class-pg-steadfast.php';

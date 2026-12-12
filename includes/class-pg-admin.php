@@ -193,7 +193,8 @@ class PG_Admin {
 			case 'pg-settings':
 				wp_enqueue_media();
 				wp_enqueue_script( 'pg-settings', PG_URL . 'assets/js/settings.js', array( 'pg-app', 'jquery' ), $v, true );
-				$handles = array( 'pg-app', 'pg-settings' );
+				wp_enqueue_script( 'pg-settings-ui', PG_URL . 'assets/js/settings-ui.js', array( 'pg-app' ), $v, true );
+				$handles = array( 'pg-app', 'pg-settings', 'pg-settings-ui' );
 				break;
 		}
 		// Follow-up reminders for rescheduled orders, on every dashboard screen.
