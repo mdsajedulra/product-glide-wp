@@ -1255,7 +1255,7 @@ body.folded.pg-app .pg-rs-pill { left: 52px; }
 .pg-faq-q, .pg-faq-a { grid-column: 1; display: flex; gap: 8px; align-items: flex-start; }
 .pg-faq-qa .pg-rep-x { grid-column: 2; grid-row: 1; }
 .pg-faq-q span, .pg-faq-a span { flex: 0 0 44px; padding-top: 10px; font-size: 12px; font-weight: 700; color: var(--pg-muted); }
-.pg-wrap .pg-faq-a textarea { min-height: 56px; }
+.pg-wrap .pg-faq-a textarea { min-height: 56px; overflow: hidden; resize: vertical; }
 
 /* Previews of the front-end boxes */
 .pg-prev .pg-bump-row { display: flex; gap: 10px; align-items: flex-start; margin: 0; }

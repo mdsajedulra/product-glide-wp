@@ -51,6 +51,7 @@
 		if (h) { h.setAttribute('aria-expanded', open ? 'true' : 'false'); }
 		opened[card.id] = open ? 1 : 0;
 		remember();
+		if (open) { setTimeout(function () { document.dispatchEvent(new CustomEvent('pg:fx-open', { detail: card })); }, 0); }
 	};
 	var autoState = function (card) {
 		if (!card.hasAttribute('data-fx-auto')) { return; }
@@ -318,8 +319,11 @@
 		var fpaint = function () {
 			var gs = fparse();
 			faq.innerHTML = gs.length ? gs.map(gcard).join('') : '<div class="pg-rep-empty">' + esc('এখনো কোনো প্রশ্ন নেই।') + '</div>';
+			fgrowAll();
 			fpreview();
 		};
+		var fgrow = function (t) { if (t && t.scrollHeight) { t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; } };
+		var fgrowAll = function () { $$('[data-a]', faq).forEach(fgrow); };
 		var fwrite = function () {
 			var out = [];
 			$$('.pg-faq-g', faq).forEach(function (g) {
@@ -346,7 +350,8 @@
 			var cnt = $('#pg-fx-faq .pg-fx-count');
 			if (cnt) { cnt.textContent = c + ' Q'; }
 		};
-		faq.addEventListener('input', fwrite);
+		faq.addEventListener('input', function (e) { if (e.target.matches('[data-a]')) { fgrow(e.target); } fwrite(); });
+		document.addEventListener('pg:fx-open', fgrowAll);
 		faq.addEventListener('click', function (e) {
 			if (e.target.closest('[data-add-q]')) {
 				var g = e.target.closest('.pg-faq-g');
