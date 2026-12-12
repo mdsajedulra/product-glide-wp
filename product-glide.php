@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Product Glide - All-in-One WooCommerce Courier & Order Hub
  * Description:       Fast, mobile-friendly order dashboard with Steadfast and Carrybee courier, fraud check, invoice printing, package builder, WhatsApp Cloud API, profit tracking and screenshot order creator. Runs natively inside WordPress (no external REST round-trips for order work).
- * Version:           1.26.0
+ * Version:           1.27.0
  * Author:            Md Sajedul Islam
  * Text Domain:       product-glide
  * Requires PHP:      7.4
@@ -12,7 +12,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PG_VERSION', '1.26.0' );
+define( 'PG_VERSION', '1.27.0' );
 define( 'PG_DB_VERSION', '1.4.0' );
 define( 'PG_FILE', __FILE__ );
 define( 'PG_DIR', plugin_dir_path( __FILE__ ) );
@@ -33,6 +33,7 @@ require_once PG_DIR . 'includes/class-pg-fraud.php';
 require_once PG_DIR . 'includes/class-pg-orders.php';
 require_once PG_DIR . 'includes/class-pg-invoice.php';
 require_once PG_DIR . 'includes/class-pg-packages.php';
+require_once PG_DIR . 'includes/class-pg-combo.php';
 require_once PG_DIR . 'includes/class-pg-whatsapp.php';
 require_once PG_DIR . 'includes/class-pg-profit.php';
 require_once PG_DIR . 'includes/class-pg-ocr.php';
@@ -104,6 +105,7 @@ add_action(
 		PG_Orders::init();
 		PG_Invoice::init();
 		PG_Packages::init();
+		PG_Combo::init();
 		PG_WhatsApp::init();
 		PG_Profit::init();
 		PG_OCR::init();
