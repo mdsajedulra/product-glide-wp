@@ -23,3 +23,25 @@ Any simple product can be a combo: in the product editor open the **Combo** tab,
 that go into one combo and how many of each. The combo keeps no stock of its own: a sale takes the
 components out of stock, a cancelled order, a removed line or a restocking refund puts them back, and
 the combo shows out of stock when a component runs out (unless that component allows backorders).
+
+## Store & Offers (Settings → Store & Offers)
+
+Everything is off or empty until it is set, so a new site changes nothing.
+
+- **Add-on at checkout:** one product shown above the order button with a tick box, at its own price or a special price.
+- **Bundles:** up to 5 sets of products at one total price. The box shows on each product page in the set, or anywhere with `[pg_bundles product="ID"]`. A link `?pg_bundle=N` adds the set and opens the checkout.
+- **Past-buyer discount:** a fixed amount off when the phone number on the checkout already has a completed order, with an optional minimum order.
+- **Checkout fields and note:** labels and placeholders for name, phone and address, a short note (title, text, delivery line) above the order button, hiding the "added to cart" notice on the checkout, and CSS selectors to hide on the checkout.
+- **Product page note:** a calmer look for the product page warning box.
+
+## SEO (Settings → SEO)
+
+Everything is off or empty until it is set. The schema parts add to Rank Math's schema.
+
+- Page language tag, Open Graph locale and schema language.
+- 301 redirects (`old-path => /new/`, one per line).
+- Reading style (CSS) for chosen pages, and optionally posts and category pages.
+- FAQ schema per page: a line `[page-slug]`, then `Q:` and `A:` lines.
+- Book schema on product pages, read from the two-column details table in the description (label = field), with custom-field fallbacks, language codes, format and categories to skip (sets).
+- Extra Organization details: other names, description, topics, country.
+- `/llms.txt` for AI assistants: title, summary, key facts (`{home}`, `{shop}`), live product list with book details and price, chosen pages, blog categories and latest posts.
