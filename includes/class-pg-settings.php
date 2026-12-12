@@ -147,6 +147,18 @@ class PG_Settings {
 		$defs = self::defaults();
 		$in   = wp_unslash( $_POST ); // phpcs:ignore
 
+		// Store and SEO keep their settings in their own options.
+		$module = isset( $in['pg_section'] ) ? sanitize_key( $in['pg_section'] ) : '';
+		if ( 'store' === $module || 'seo' === $module ) {
+			if ( 'store' === $module ) {
+				PG_Store::save( isset( $in['pg_store'] ) ? (array) $in['pg_store'] : array() );
+			} else {
+				PG_SEO::save( isset( $in['pg_seo'] ) ? (array) $in['pg_seo'] : array() );
+			}
+			wp_safe_redirect( add_query_arg( array( 'page' => 'pg-settings', 'tab' => $module, 'updated' => 1 ), admin_url( 'admin.php' ) ) );
+			exit;
+		}
+
 		$text_keys = array( 'brand_name', 'logo_url', 'hotline', 'sf_base_url', 'sf_default_note', 'wa_phone_id', 'wa_waba_id', 'wa_lang', 'wa_api_version', 'or_model', 'inv_logo', 'inv_company', 'inv_website', 'inv_phone', 'inv_email', 'inv_qr_label', 'gh_repo', 'cb_client_id', 'cb_store_id', 'cb_default_note', 'cb_webhook_secret', 'sf_pickup_address', 'sf_pickup_phone', 'sf_pickup_note', 'del_suburb_list', 'wa_pay_number' );
 		foreach ( $text_keys as $k ) {
 			if ( isset( $in[ $k ] ) ) {
@@ -261,6 +273,8 @@ class PG_Settings {
 			'ai'        => __( 'AI / OCR', 'product-glide' ),
 			'profit'    => __( 'Profit', 'product-glide' ),
 			'leads'     => __( 'Incomplete & Checkout', 'product-glide' ),
+			'store'     => __( 'Store & Offers', 'product-glide' ),
+			'seo'       => __( 'SEO', 'product-glide' ),
 			'updates'   => __( 'Updates', 'product-glide' ),
 		);
 		if ( ! PG_Courier::enabled( 'carrybee' ) ) {
@@ -291,6 +305,12 @@ class PG_Settings {
 				<?php wp_nonce_field( 'pg_save_settings' ); ?>
 				<?php
 				switch ( $tab ) {
+					case 'store':
+						PG_Store::render_settings();
+						break;
+					case 'seo':
+						PG_SEO::render_settings();
+						break;
 					case 'steadfast':
 						self::field_text( 'sf_base_url', __( 'API base URL', 'product-glide' ), $s );
 						self::field_secret( 'sf_api_key', __( 'API Key', 'product-glide' ), $s );

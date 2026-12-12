@@ -48,6 +48,8 @@ require_once PG_DIR . 'includes/class-pg-upsell.php';
 require_once PG_DIR . 'includes/class-pg-returns.php';
 require_once PG_DIR . 'includes/class-pg-cart.php';
 require_once PG_DIR . 'includes/class-pg-product-page.php';
+require_once PG_DIR . 'includes/class-pg-store.php';
+require_once PG_DIR . 'includes/class-pg-seo.php';
 require_once PG_DIR . 'includes/class-pg-admin.php';
 require_once PG_DIR . 'includes/class-pg-app.php';
 require_once PG_DIR . 'includes/class-pg-team.php';
@@ -119,6 +121,8 @@ add_action(
 		PG_Returns::init();
 		PG_Cart::init();
 		PG_Product_Page::init();
+		PG_Store::init();
+		PG_SEO::init();
 		PG_Settings::init();
 		PG_Admin::init();
 		PG_Team::init();
