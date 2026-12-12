@@ -227,7 +227,7 @@ class PG_SEO {
 	/** "a = b" or "a => b" lines → [a => b]. */
 	private static function pairs( $v, $sep = '=' ) {
 		$out = array();
-		foreach ( preg_split( '/\R/', (string) $v ) as $line ) {
+		foreach ( preg_split( '/\R/u', (string) $v ) as $line ) {
 			$parts = explode( $sep, $line, 2 );
 			if ( 2 === count( $parts ) ) {
 				$k = trim( $parts[0] );
@@ -267,7 +267,7 @@ class PG_SEO {
 		$sets = array();
 		$slug = '';
 		$q    = '';
-		foreach ( preg_split( '/\R/', (string) self::all()['faq'] ) as $line ) {
+		foreach ( preg_split( '/\R/u', (string) self::all()['faq'] ) as $line ) {
 			$line = trim( $line );
 			if ( preg_match( '/^\[(.+)\]$/', $line, $m ) ) {
 				$slug = trim( $m[1] );
@@ -440,13 +440,13 @@ class PG_SEO {
 		$lines[] = '';
 		$summary = trim( $s['llms_summary'] );
 		if ( '' !== $summary ) {
-			foreach ( preg_split( '/\R/', $summary ) as $l ) {
+			foreach ( preg_split( '/\R/u', $summary ) as $l ) {
 				$l       = trim( $l );
 				$lines[] = '' === $l ? '>' : '> ' . $l;
 			}
 			$lines[] = '';
 		}
-		$facts = array_filter( array_map( 'trim', preg_split( '/\R/', (string) $s['llms_facts'] ) ), 'strlen' );
+		$facts = array_filter( array_map( 'trim', preg_split( '/\R/u', (string) $s['llms_facts'] ) ), 'strlen' );
 		if ( $facts ) {
 			$lines[] = '## ' . $s['llms_facts_h'];
 			$lines[] = '';

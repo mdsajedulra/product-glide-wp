@@ -109,7 +109,7 @@ class PG_Store {
 			$out[ $k ] = empty( $in[ $k ] ) ? 0 : 1;
 		}
 		$sel = array();
-		foreach ( preg_split( '/\R/', isset( $in['hide_selectors'] ) ? (string) $in['hide_selectors'] : '' ) as $line ) {
+		foreach ( preg_split( '/\R/u', isset( $in['hide_selectors'] ) ? (string) $in['hide_selectors'] : '' ) as $line ) {
 			$line = trim( wp_strip_all_tags( $line ) );
 			$line = str_replace( array( '{', '}', ';', '<', '>' ), '', $line ) === $line ? $line : '';
 			if ( '' !== $line ) {
@@ -609,7 +609,7 @@ class PG_Store {
 		$product  = function_exists( 'is_product' ) && is_product();
 		$css      = '';
 		if ( $checkout ) {
-			$sel = array_filter( array_map( 'trim', preg_split( '/\R/', (string) $s['hide_selectors'] ) ) );
+			$sel = array_filter( array_map( 'trim', preg_split( '/\R/u', (string) $s['hide_selectors'] ) ) );
 			if ( $sel ) {
 				$css .= implode( ',', $sel ) . '{display:none!important}';
 			}
