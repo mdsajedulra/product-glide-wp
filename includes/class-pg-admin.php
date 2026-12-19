@@ -106,6 +106,7 @@ class PG_Admin {
 			'waReady'     => PG_WhatsApp::configured(),
 			'waMaps'      => PG_WhatsApp::configured() ? array_values( array_map( function ( $m ) { return array( 'id' => (int) $m->id, 'name' => $m->template_name, 'trigger' => $m->trigger_status ); }, array_filter( PG_WhatsApp::mappings(), function ( $m ) { return $m->enabled && $m->template_name; } ) ) ) : array(),
 			'fraudAuto'   => (bool) $s['fraud_auto'],
+			'fraudQuota'  => PG_Fraud::quota_blocked(),
 			'pkgDelivery' => (float) $s['pkg_delivery_charge'],
 			'aiOn'        => '' !== (string) $s['or_key'] && '' !== trim( (string) $s['or_model'] ),
 			'fraudPanel'  => PG_Fraud::PANEL_URL,

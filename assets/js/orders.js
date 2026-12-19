@@ -688,14 +688,29 @@
 		var phone = o.phone_bd;
 		setFraud(phone, { loading: true });
 		return A.ajax('pg_fraud_check', { phone: phone, force: force ? 1 : 0 })
-			.then(function (d) { setFraud(phone, d.data); })
-			.catch(function (e) { setFraud(phone, { error: e.message || 'error' }); });
+			.then(function (d) { if (force) { cfg.fraudQuota = false; } setFraud(phone, d.data); })
+			.catch(function (e) {
+				var quota = !!(e.data && e.data.code === 'quota');
+				setFraud(phone, { error: e.message || 'error', quota: quota });
+				if (quota) { stopAutoFraud(); }
+			});
+	}
+
+	/* Steadfast says the search limit is used up: stop the automatic queue and leave the rest idle. */
+	function stopAutoFraud() {
+		cfg.fraudQuota = true;
+		var left = fraudQueue;
+		fraudQueue = [];
+		left.forEach(function (id) {
+			var o = state.orders[id];
+			if (o && o.fraud && o.fraud.loading) { setFraud(o.phone_bd, null); }
+		});
 	}
 
 	/* Load courier reports by themselves for orders that still need a decision. */
 	var fraudQueue = [], fraudRunning = 0;
 	function autoFraud() {
-		if (!cfg.sfReady || !cfg.fraudAuto) { return; }
+		if (!cfg.sfReady || !cfg.fraudAuto || cfg.fraudQuota) { return; }
 		var seen = {};
 		fraudQueue = [];
 		state.order.forEach(function (id) {

@@ -57,6 +57,9 @@ class PG_Steadfast_API {
 			return $fallback;
 		}
 		$msg = isset( $data['message'] ) && is_string( $data['message'] ) ? $data['message'] : '';
+		if ( '' === $msg && isset( $data['error'] ) && is_string( $data['error'] ) ) {
+			$msg = $data['error'];
+		}
 		if ( ! empty( $data['errors'] ) && is_array( $data['errors'] ) ) {
 			$flat = array();
 			array_walk_recursive(

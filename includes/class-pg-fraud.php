@@ -8,6 +8,42 @@ class PG_Fraud {
 
 	const PANEL_URL = 'https://steadfast.com.bd/user/frauds/check/';
 
+	/** Set when Steadfast says the API search limit is used up; auto-checks wait while it is set. */
+	const QUOTA_KEY = 'pg_fraud_quota_block';
+
+	/** Wait this long after a "limit used up" answer before the next automatic check. */
+	const QUOTA_WAIT = HOUR_IN_SECONDS;
+
+	/** Is the Steadfast fraud-check limit used up right now? */
+	public static function quota_blocked() {
+		return (bool) get_transient( self::QUOTA_KEY );
+	}
+
+	private static function quota_error( $info ) {
+		$used  = is_array( $info ) && isset( $info['current'] ) ? (int) $info['current'] : 0;
+		$limit = is_array( $info ) && isset( $info['limit'] ) ? (int) $info['limit'] : 0;
+		$count = $limit ? sprintf( ' (%d/%d)', $used ? $used : $limit, $limit ) : '';
+		return new WP_Error(
+			'pg_fraud_quota',
+			sprintf(
+				/* translators: %s: used/limit */
+				__( 'Steadfast API-তে নম্বর চেকের সীমা শেষ%s। Steadfast প্যানেলে দেখুন, সীমা আবার চালু হলে এখানে নিজে থেকেই দেখাবে।', 'product-glide' ),
+				$count
+			)
+		);
+	}
+
+	/** True when a Steadfast error means "you have used up your fraud-check searches". */
+	private static function is_quota_error( WP_Error $e ) {
+		if ( 'pg_sf_429' === $e->get_error_code() ) {
+			return true;
+		}
+		$d = $e->get_error_data();
+		$b = is_array( $d ) && isset( $d['body'] ) ? $d['body'] : null;
+		$t = is_array( $b ) ? wp_json_encode( $b ) : (string) $b;
+		return false !== stripos( $t . ' ' . $e->get_error_message(), 'rate limit' ) || false !== stripos( $t, 'maximum allowed searches' );
+	}
+
 	public static function init() {
 		add_action( 'wp_ajax_pg_fraud_check', array( __CLASS__, 'ajax_check' ) );
 	}
@@ -191,13 +227,32 @@ class PG_Fraud {
 				return $c;
 			}
 		}
+		// Limit used up: automatic checks use the last saved result (any age) and
+		// make no API call; the "check again" button (force) still tries.
+		$block = get_transient( self::QUOTA_KEY );
+		if ( $block && ! $force ) {
+			$old = self::cached( $p, true );
+			return $old ? $old : self::quota_error( $block );
+		}
 		set_transient( $lock, 1, 20 );
 		$res = PG_Steadfast_API::fraud_score( $p );
 		delete_transient( $lock );
 		if ( is_wp_error( $res ) ) {
+			if ( self::is_quota_error( $res ) ) {
+				$d    = $res->get_error_data();
+				$body = is_array( $d ) && isset( $d['body'] ) && is_array( $d['body'] ) ? $d['body'] : array();
+				$info = array(
+					'limit'   => isset( $body['limit'] ) ? (int) $body['limit'] : 0,
+					'current' => isset( $body['current'] ) ? (int) $body['current'] : 0,
+					'at'      => time(),
+				);
+				set_transient( self::QUOTA_KEY, $info, self::QUOTA_WAIT );
+				$res = self::quota_error( $info );
+			}
 			$old = self::cached( $p, true );
 			return $old ? $old : $res;
 		}
+		delete_transient( self::QUOTA_KEY );
 		global $wpdb;
 		$wpdb->replace(
 			PG_Install::table( 'fraud_cache' ),
@@ -218,7 +273,7 @@ class PG_Fraud {
 		PG_Helpers::guard_ajax();
 		$res = self::check( PG_Helpers::post( 'phone' ), (bool) PG_Helpers::post_int( 'force' ) );
 		if ( is_wp_error( $res ) ) {
-			wp_send_json_error( array( 'message' => $res->get_error_message(), 'panel_url' => self::PANEL_URL . rawurlencode( PG_Helpers::bd_phone( PG_Helpers::post( 'phone' ) ) ) ) );
+			wp_send_json_error( array( 'message' => $res->get_error_message(), 'code' => 'pg_fraud_quota' === $res->get_error_code() ? 'quota' : $res->get_error_code(), 'panel_url' => self::PANEL_URL . rawurlencode( PG_Helpers::bd_phone( PG_Helpers::post( 'phone' ) ) ) ) );
 		}
 		wp_send_json_success( array( 'data' => $res ) );
 	}

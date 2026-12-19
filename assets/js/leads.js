@@ -191,12 +191,26 @@
 		if (!x || !x.phone_bd) { return Promise.resolve(); }
 		setFraud(x.phone_bd, { loading: true });
 		return A.ajax('pg_fraud_check', { phone: x.phone_bd, force: force ? 1 : 0 })
-			.then(function (d) { setFraud(x.phone_bd, d.data); })
-			.catch(function (e) { setFraud(x.phone_bd, { error: e.message || 'error' }); });
+			.then(function (d) { if (force) { cfg.fraudQuota = false; } setFraud(x.phone_bd, d.data); })
+			.catch(function (e) {
+				var quota = !!(e.data && e.data.code === 'quota');
+				setFraud(x.phone_bd, { error: e.message || 'error', quota: quota });
+				if (quota) { stopAuto(); }
+			});
+	}
+	/* Steadfast says the search limit is used up: stop the automatic queue and leave the rest idle. */
+	function stopAuto() {
+		cfg.fraudQuota = true;
+		var left = queue;
+		queue = [];
+		left.forEach(function (id) {
+			var x = state.leads[id];
+			if (x && x.fraud && x.fraud.loading) { setFraud(x.phone_bd, null); }
+		});
 	}
 	var queue = [], running = 0;
 	function autoFraud() {
-		if (!cfg.sfReady || !cfg.fraudAuto) { return; }
+		if (!cfg.sfReady || !cfg.fraudAuto || cfg.fraudQuota) { return; }
 		var seen = {};
 		queue = [];
 		state.order.forEach(function (id) {

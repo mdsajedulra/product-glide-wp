@@ -211,6 +211,11 @@
 		if (f.loading) {
 			return '<div class="pg-risk pg-risk-loading"><span class="pg-risk-spin" aria-hidden="true"></span>কুরিয়ার রিপোর্ট লোড হচ্ছে…</div>';
 		}
+		if (f.error && f.quota) {
+			return '<div class="pg-risk pg-risk-idle"><span>' + esc(f.error) + '</span>' +
+				'<a class="pg-btn pg-btn-sm pg-btn-primary" href="' + esc(cfg.fraudPanel + (o ? o.phone_bd : '')) + '" target="_blank" rel="noopener">Steadfast প্যানেলে দেখুন ↗</a>' +
+				'<button type="button" class="pg-btn pg-btn-sm" data-act="fraud-refresh">আবার চেষ্টা</button></div>';
+		}
 		if (f.error) {
 			return '<div class="pg-risk pg-risk-idle"><span>রিপোর্ট আনা যায়নি: ' + esc(f.error) + '</span>' +
 				'<button type="button" class="pg-btn pg-btn-sm" data-act="fraud-refresh">আবার চেষ্টা</button>' +
