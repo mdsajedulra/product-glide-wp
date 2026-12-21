@@ -115,7 +115,7 @@ class PG_Confirm {
 	}
 
 	/** Orders of this phone in a state where a WhatsApp answer means something (last 7 days). */
-	private static function phone_orders( $key ) {
+	public static function phone_orders( $key ) {
 		$k   = PG_Helpers::phone_key( $key );
 		$map = PG_Helpers::orders_by_phone_keys( array( $k ) );
 		$out = array( 'open' => array(), 'resched' => array(), 'failed' => array() );

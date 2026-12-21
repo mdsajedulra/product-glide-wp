@@ -721,6 +721,7 @@ class PG_WA_Inbox {
 		if ( is_wp_error( $res ) ) {
 			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
 		}
+		do_action( 'pg_wa_manual_reply', $key, $text );
 		wp_send_json_success( array( 'ok' => 1 ) );
 	}
 
@@ -742,10 +743,12 @@ class PG_WA_Inbox {
 		if ( in_array( $sent, array( 'audio/ogg', 'audio/mp4' ), true ) && 'voice' === PG_Helpers::post( 'kind', '' ) ) {
 			$mime = $sent;
 		}
-		$res = self::send_media( $key, $f['tmp_name'], $mime, $name, trim( PG_Helpers::post_textarea( 'caption' ) ) );
+		$caption = trim( PG_Helpers::post_textarea( 'caption' ) );
+		$res     = self::send_media( $key, $f['tmp_name'], $mime, $name, $caption );
 		if ( is_wp_error( $res ) ) {
 			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
 		}
+		do_action( 'pg_wa_manual_reply', $key, '' !== $caption ? $caption : '[' . $name . ']' );
 		wp_send_json_success( array( 'ok' => 1 ) );
 	}
 

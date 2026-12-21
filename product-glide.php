@@ -45,6 +45,7 @@ require_once PG_DIR . 'includes/class-pg-wa-inbox.php';
 require_once PG_DIR . 'includes/class-pg-wa-setup.php';
 require_once PG_DIR . 'includes/class-pg-wa-followup.php';
 require_once PG_DIR . 'includes/class-pg-confirm.php';
+require_once PG_DIR . 'includes/class-pg-ai-reply.php';
 require_once PG_DIR . 'includes/class-pg-upsell.php';
 require_once PG_DIR . 'includes/class-pg-returns.php';
 require_once PG_DIR . 'includes/class-pg-cart.php';
@@ -118,6 +119,7 @@ add_action(
 		PG_WA_Setup::init();
 		PG_WA_Followup::init();
 		PG_Confirm::init();
+		PG_AI_Reply::init();
 		PG_Upsell::init();
 		PG_Returns::init();
 		PG_Cart::init();

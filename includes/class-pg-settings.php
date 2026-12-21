@@ -95,6 +95,8 @@ class PG_Settings {
 			'wa_app_id'           => '',
 			'wa_pay_number'       => '',
 			'wa_reminder_hours'   => 3,
+			'ai_reply_on'         => 0,
+			'ai_reply_url'        => '',
 			'wa_quick_replies'    => "আপনার অর্ডারটি কনফার্ম করা হয়েছে। খুব শিগগিরই পাঠিয়ে দেওয়া হবে।\nঅনুগ্রহ করে আপনার সম্পূর্ণ ঠিকানা লিখে দিন: বাসা/রোড, এলাকা, থানা ও জেলা।\nআপনার পার্সেলটি কুরিয়ারে পাঠানো হয়েছে। ডেলিভারিম্যান কল করলে অনুগ্রহ করে রিসিভ করবেন।\nঠিক আছে, আপনার অর্ডারটি বাতিল করে দেওয়া হলো।\nধন্যবাদ! আর কোনো প্রশ্ন থাকলে এখানেই জানাবেন।",
 			// AI / OCR (OpenRouter).
 			'or_key'              => '',
@@ -159,10 +161,10 @@ class PG_Settings {
 			exit;
 		}
 
-		$text_keys = array( 'brand_name', 'logo_url', 'hotline', 'sf_base_url', 'sf_default_note', 'wa_phone_id', 'wa_waba_id', 'wa_lang', 'wa_api_version', 'or_model', 'inv_logo', 'inv_company', 'inv_website', 'inv_phone', 'inv_email', 'inv_qr_label', 'gh_repo', 'cb_client_id', 'cb_store_id', 'cb_default_note', 'cb_webhook_secret', 'sf_pickup_address', 'sf_pickup_phone', 'sf_pickup_note', 'del_suburb_list', 'wa_pay_number' );
+		$text_keys = array( 'brand_name', 'logo_url', 'hotline', 'sf_base_url', 'sf_default_note', 'wa_phone_id', 'wa_waba_id', 'wa_lang', 'wa_api_version', 'or_model', 'inv_logo', 'inv_company', 'inv_website', 'inv_phone', 'inv_email', 'inv_qr_label', 'gh_repo', 'cb_client_id', 'cb_store_id', 'cb_default_note', 'cb_webhook_secret', 'sf_pickup_address', 'sf_pickup_phone', 'sf_pickup_note', 'del_suburb_list', 'wa_pay_number', 'ai_reply_url' );
 		foreach ( $text_keys as $k ) {
 			if ( isset( $in[ $k ] ) ) {
-				$new[ $k ] = in_array( $k, array( 'logo_url', 'sf_base_url', 'inv_logo' ), true ) ? esc_url_raw( trim( $in[ $k ] ) ) : sanitize_text_field( $in[ $k ] );
+				$new[ $k ] = in_array( $k, array( 'logo_url', 'sf_base_url', 'inv_logo', 'ai_reply_url' ), true ) ? esc_url_raw( trim( $in[ $k ] ) ) : sanitize_text_field( $in[ $k ] );
 			}
 		}
 		if ( isset( $in['inv_template'] ) ) {
@@ -221,7 +223,7 @@ class PG_Settings {
 		$checkbox_by_section = array(
 			'steadfast' => array( 'sf_item_desc', 'sf_pickup_auto' ),
 			'fraud'     => array( 'fraud_auto' ),
-			'whatsapp'  => array( 'wa_auto' ),
+			'whatsapp'  => array( 'wa_auto', 'ai_reply_on' ),
 			'leads'     => array( 'lead_enabled', 'guard_bd_phone', 'block_repeat', 'cart_fresh', 'cart_no_dupe' ),
 			'carrybee'  => array( 'cb_auto_area' ),
 			'general'   => array( 'sf_enabled', 'cb_enabled' ),
@@ -378,6 +380,11 @@ class PG_Settings {
 						echo '</div>';
 						echo '<p class="pg-muted">' . esc_html__( 'Automatic messages (except the new-order message) are held between 9 PM and 9 AM and go out in the morning.', 'product-glide' ) . '</p>';
 						self::field_textarea( 'wa_quick_replies', __( 'Quick replies for the inbox (one per line)', 'product-glide' ), $s );
+						echo '<h3 class="pg-set-h">' . esc_html__( 'AI auto-reply', 'product-glide' ) . '</h3>';
+						echo '<p class="pg-muted">' . esc_html__( 'Passes customer messages to an outside AI reply service, which answers here through this number. Yes/no answers about an open order stay with Product Glide. After you reply from the inbox, the service stays quiet for that customer for a while.', 'product-glide' ) . '</p>';
+						self::field_check( 'ai_reply_on', __( 'Send customer messages to the AI reply service', 'product-glide' ), $s );
+						self::field_text( 'ai_reply_url', __( 'AI reply service address (https://…)', 'product-glide' ), $s );
+						echo '<div class="pg-field"><label>' . esc_html__( 'Secret (paste this into the AI reply service)', 'product-glide' ) . '</label><input type="text" readonly onclick="this.select()" value="' . esc_attr( PG_AI_Reply::secret() ) . '"></div>';
 						echo '<details class="pg-wa-adv"><summary>' . esc_html__( 'Advanced settings (Quick connect fills these in)', 'product-glide' ) . '</summary>';
 						self::field_text( 'wa_phone_id', __( 'Phone Number ID', 'product-glide' ), $s );
 						self::field_text( 'wa_waba_id', __( 'WhatsApp Business Account ID (WABA)', 'product-glide' ), $s );
