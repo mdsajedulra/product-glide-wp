@@ -72,6 +72,24 @@ class PG_Area {
 					return $z;
 				}
 			}
+			// 1b. No district field: read the city line ("Wari, Dhaka", "Bagerhat"), then the address.
+			if ( null === $di ) {
+				$city = $order->get_shipping_city() ? $order->get_shipping_city() : $order->get_billing_city();
+				$addr = $order->get_shipping_address_1() ? $order->get_shipping_address_1() : $order->get_billing_address_1();
+				foreach ( array( array( $city, false ), array( $addr, true ) ) as $try ) {
+					if ( '' === trim( (string) $try[0] ) ) {
+						continue;
+					}
+					$a = $g::analyze( (string) $try[0] );
+					if ( null === $a['district'] || ( $try[1] && 'high' !== $a['confidence'] ) ) {
+						continue;
+					}
+					$z = self::valid( PG_Address::zone( $a['district'], $a['thana'] ) );
+					if ( $z ) {
+						return $z;
+					}
+				}
+			}
 		}
 
 		// 2. Shipping method name ("ঢাকার বাইরে ডেলিভারি", "Delivery outside Dhaka" …).
