@@ -216,10 +216,61 @@ class PG_Orders {
 
 	public static function ajax_counts() {
 		PG_Helpers::guard_ajax();
-		wp_send_json_success( self::counts() );
+		$zone   = self::posted_zone();
+		$status = sanitize_key( PG_Helpers::post( 'status', '' ) );
+		$counts = self::counts( $zone );
+		if ( class_exists( 'PG_Area' ) && PG_Area::enabled() && '' !== $status ) {
+			$counts['_areas'] = self::area_counts( $status );
+		}
+		wp_send_json_success( $counts );
 	}
 
-	public static function counts() {
+	/** Area filter from the request: inside | suburb | outside, or '' for all areas. */
+	private static function posted_zone() {
+		if ( ! class_exists( 'PG_Area' ) || ! PG_Area::enabled() ) {
+			return '';
+		}
+		return PG_Area::valid( PG_Helpers::post( 'zone', '' ) );
+	}
+
+	private static function valid_statuses() {
+		return array_map(
+			function ( $s ) {
+				return substr( $s, 3 );
+			},
+			array_keys( wc_get_order_statuses() )
+		);
+	}
+
+	/** Order ids of the list-based tabs (call list, returns, customer's date), or null. */
+	private static function tab_ids( $status ) {
+		if ( in_array( $status, array( 'call', 'later', 'unreachable' ), true ) ) {
+			return PG_Confirm::ids( $status );
+		}
+		if ( 'returns' === $status && class_exists( 'PG_Returns' ) ) {
+			return PG_Returns::pending_ids();
+		}
+		if ( PG_Reschedule::STATUS === $status ) {
+			return PG_Reschedule::ids();
+		}
+		return null;
+	}
+
+	/** Counts for the area chips of one status tab (all areas + each area). */
+	private static function area_counts( $status ) {
+		$base = self::counts();
+		$ids  = self::tab_ids( $status );
+		$out  = PG_Area::area_counts( $status, self::valid_statuses(), $ids );
+		if ( ! is_array( $ids ) ) {
+			$out['all'] = isset( $base[ $status ] ) ? (int) $base[ $status ] : 0;
+		}
+		return $out;
+	}
+
+	public static function counts( $zone = '' ) {
+		if ( $zone && class_exists( 'PG_Area' ) ) {
+			return PG_Area::status_counts( $zone, self::valid_statuses() );
+		}
 		$counts = array();
 		$total  = 0;
 		foreach ( array_keys( wc_get_order_statuses() ) as $st ) {
@@ -241,13 +292,13 @@ class PG_Orders {
 		$page     = max( 1, PG_Helpers::post_int( 'page', 1 ) );
 		$per_page = PG_Helpers::post_int( 'per_page', 25 );
 		$per_page = in_array( $per_page, array( 10, 25, 50 ), true ) ? $per_page : 25;
+		$area_on  = class_exists( 'PG_Area' ) && PG_Area::enabled();
+		$zone     = self::posted_zone();
+		if ( $area_on ) {
+			PG_Area::fill_missing();
+		}
 
-		$valid = array_map(
-			function ( $s ) {
-				return substr( $s, 3 );
-			},
-			array_keys( wc_get_order_statuses() )
-		);
+		$valid = self::valid_statuses();
 		$status_arg = ( 'all' === $status || ! in_array( $status, $valid, true ) ) ? $valid : array( $status );
 		if ( in_array( $status, array( 'call', 'later', 'unreachable' ), true ) ) {
 			$status_arg = PG_Confirm::OPEN;
@@ -258,7 +309,7 @@ class PG_Orders {
 			$found = array();
 			foreach ( $ids as $id ) {
 				$o = wc_get_order( $id );
-				if ( $o && 'shop_order' === $o->get_type() && in_array( $o->get_status(), $status_arg, true ) ) {
+				if ( $o && 'shop_order' === $o->get_type() && in_array( $o->get_status(), $status_arg, true ) && ( ! $zone || PG_Area::detect( $o ) === $zone ) ) {
 					$found[] = $o;
 				}
 			}
@@ -273,30 +324,40 @@ class PG_Orders {
 		} elseif ( in_array( $status, array( 'call', 'later', 'unreachable' ), true ) && '' === $q ) {
 			// Only the orders someone needs to call, most urgent first.
 			$all    = PG_Confirm::ids( $status );
+			$all    = $zone ? PG_Area::filter_ids( $all, $zone ) : $all;
 			$total  = count( $all );
 			$orders = array_filter( array_map( 'wc_get_order', array_slice( $all, ( $page - 1 ) * $per_page, $per_page ) ) );
 		} elseif ( 'returns' === $status && '' === $q && class_exists( 'PG_Returns' ) ) {
 			// Items still on their way back to the shop.
 			$all    = PG_Returns::pending_ids();
+			$all    = $zone ? PG_Area::filter_ids( $all, $zone ) : $all;
 			$total  = count( $all );
 			$orders = array_filter( array_map( 'wc_get_order', array_slice( $all, ( $page - 1 ) * $per_page, $per_page ) ) );
 		} elseif ( PG_Reschedule::STATUS === $status ) {
 			// Soonest follow-up first.
 			$all    = PG_Reschedule::ids();
+			$all    = $zone ? PG_Area::filter_ids( $all, $zone ) : $all;
 			$total  = count( $all );
 			$orders = array_filter( array_map( 'wc_get_order', array_slice( $all, ( $page - 1 ) * $per_page, $per_page ) ) );
 		} else {
-			$res    = wc_get_orders(
-				array(
-					'type'     => 'shop_order',
-					'status'   => $status_arg,
-					'limit'    => $per_page,
-					'paged'    => $page,
-					'paginate' => true,
-					'orderby'  => 'date',
-					'order'    => 'DESC',
-				)
+			$args = array(
+				'type'     => 'shop_order',
+				'status'   => $status_arg,
+				'limit'    => $per_page,
+				'paged'    => $page,
+				'paginate' => true,
+				'orderby'  => 'date',
+				'order'    => 'DESC',
 			);
+			if ( $zone ) {
+				$args['meta_query'] = array( // phpcs:ignore WordPress.DB.SlowDBQuery
+					array(
+						'key'   => PG_Area::KEY,
+						'value' => $zone,
+					),
+				);
+			}
+			$res    = wc_get_orders( $args );
 			$orders = $res->orders;
 			$total  = (int) $res->total;
 		}
@@ -331,13 +392,17 @@ class PG_Orders {
 			$out[] = $row;
 		}
 
+		$counts = self::counts( $zone );
+		if ( $area_on ) {
+			$counts['_areas'] = self::area_counts( $status );
+		}
 		wp_send_json_success(
 			array(
 				'orders'   => $out,
 				'total'    => $total,
 				'pages'    => max( 1, (int) ceil( $total / $per_page ) ),
 				'page'     => $page,
-				'counts'   => self::counts(),
+				'counts'   => $counts,
 				'kpis'     => PG_Steadfast::kpis(),
 			)
 		);

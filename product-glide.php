@@ -32,6 +32,7 @@ require_once PG_DIR . 'includes/class-pg-sf-pickup.php';
 require_once PG_DIR . 'includes/class-pg-reschedule.php';
 require_once PG_DIR . 'includes/class-pg-fraud.php';
 require_once PG_DIR . 'includes/class-pg-orders.php';
+require_once PG_DIR . 'includes/class-pg-area.php';
 require_once PG_DIR . 'includes/class-pg-invoice.php';
 require_once PG_DIR . 'includes/class-pg-packages.php';
 require_once PG_DIR . 'includes/class-pg-combo.php';
@@ -107,6 +108,7 @@ add_action(
 		PG_Reschedule::init();
 		PG_Fraud::init();
 		PG_Orders::init();
+		PG_Area::init();
 		PG_Invoice::init();
 		PG_Packages::init();
 		PG_Combo::init();

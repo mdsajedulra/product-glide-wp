@@ -22,6 +22,7 @@ class PG_Settings {
 			'items_per_slip'      => 3,
 			'invoice_footer'      => 'ধন্যবাদ! আমাদের সাথে কেনাকাটার জন্য।',
 			'pkg_delivery_charge' => 60,
+			'area_filter'         => 1,
 			'call_after_hours'    => 2,
 			'call_low_score'      => 50,
 			'call_high_value'     => 0,
@@ -226,7 +227,7 @@ class PG_Settings {
 			'whatsapp'  => array( 'wa_auto', 'ai_reply_on' ),
 			'leads'     => array( 'lead_enabled', 'guard_bd_phone', 'block_repeat', 'cart_fresh', 'cart_no_dupe' ),
 			'carrybee'  => array( 'cb_auto_area' ),
-			'general'   => array( 'sf_enabled', 'cb_enabled' ),
+			'general'   => array( 'sf_enabled', 'cb_enabled', 'area_filter' ),
 		);
 		if ( isset( $checkbox_by_section[ $section ] ) ) {
 			foreach ( $checkbox_by_section[ $section ] as $k ) {
@@ -554,6 +555,7 @@ class PG_Settings {
 							echo '</div>';
 							self::field_text( 'del_suburb_list', __( 'Also sub-urban (District or District:Thana, comma separated). Savar, Keraniganj, Dhamrai, Nawabganj, Dohar are always sub-urban.', 'product-glide' ), $s );
 						}
+						self::field_check( 'area_filter', __( 'Show the area filter on the order list (Inside Dhaka city / Sub-urban Dhaka / Outside Dhaka). It works inside every status tab and on WooCommerce → Orders.', 'product-glide' ), $s );
 						echo '<h3 class="pg-set-h">' . esc_html__( 'Couriers', 'product-glide' ) . '</h3>';
 						echo '<p class="pg-muted">' . esc_html__( 'Turn on the couriers you use. A courier that is off is hidden everywhere (Send buttons, courier choice, its menu and settings tab). Parcels already sent with it keep updating until they finish.', 'product-glide' ) . '</p>';
 						self::field_check( 'sf_enabled', __( 'Steadfast', 'product-glide' ), $s );

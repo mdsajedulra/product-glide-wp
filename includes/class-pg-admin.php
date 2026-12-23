@@ -89,6 +89,7 @@ class PG_Admin {
 			'printBase'   => PG_Invoice::print_url( array() ),
 			'statuses'    => $statuses,
 			'tabs'        => PG_Orders::tabs(),
+			'areas'       => PG_Area::enabled() ? PG_Area::zones() : (object) array(),
 			'quickNotes'  => PG_Orders::quick_notes(),
 			'currency'    => html_entity_decode( get_woocommerce_currency_symbol() ),
 			'brand'       => array(
@@ -234,6 +235,9 @@ class PG_Admin {
 			echo '<p class="pg-muted pg-sync-note" id="pg-sync-note">' . esc_html__( 'Courier status auto-syncs every 30 min. Tap Sync courier to update now.', 'product-glide' ) . '</p>';
 		}
 		?>
+		<?php if ( PG_Area::enabled() ) : ?>
+		<div class="pg-status-tabs pg-area-tabs" id="pg-area-tabs" aria-label="<?php esc_attr_e( 'Delivery area', 'product-glide' ); ?>"></div>
+		<?php endif; ?>
 		<div class="pg-status-tabs" id="pg-status-tabs"></div>
 		<div class="pg-selectbar" id="pg-selectbar" hidden>
 			<label class="pg-check"><input type="checkbox" id="pg-select-all"> <span id="pg-sel-count">0</span> <?php esc_html_e( 'selected', 'product-glide' ); ?></label>

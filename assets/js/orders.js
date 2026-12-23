@@ -5,15 +5,17 @@
 	var root = document.getElementById('pg-orders');
 	if (!root) { return; }
 
-	var state = { status: 'processing', q: '', page: 1, per: 25, orders: {}, order: [], selected: new Set(), open: new Set(), loading: false, req: 0 };
+	var state = { status: 'processing', zone: '', q: '', page: 1, per: 25, orders: {}, order: [], selected: new Set(), open: new Set(), loading: false, req: 0 };
 	try {
 		var saved = JSON.parse(localStorage.getItem('pg_orders_state') || '{}');
 		if (saved.status) { state.status = saved.status; }
 		if (saved.per) { state.per = saved.per; }
+		if (saved.zone && cfg.areas && cfg.areas[saved.zone]) { state.zone = saved.zone; }
 	} catch (e) {}
 
 	var $list = document.getElementById('pg-list');
 	var $tabs = document.getElementById('pg-status-tabs');
+	var $areas = document.getElementById('pg-area-tabs');
 	var $pager = document.getElementById('pg-pager');
 	var $q = document.getElementById('pg-q');
 	var $per = document.getElementById('pg-per-page');
@@ -26,7 +28,7 @@
 	if (urlTab && cfg.tabs[urlTab]) { state.status = urlTab; }
 
 	function persist() {
-		try { localStorage.setItem('pg_orders_state', JSON.stringify({ status: state.status, per: state.per })); } catch (e) {}
+		try { localStorage.setItem('pg_orders_state', JSON.stringify({ status: state.status, per: state.per, zone: state.zone })); } catch (e) {}
 	}
 
 	/* ---------- Loading ---------- */
@@ -37,7 +39,7 @@
 		if (!keepScroll) {
 			$list.innerHTML = '<div class="pg-skel"></div><div class="pg-skel"></div><div class="pg-skel"></div>';
 		}
-		return A.ajax('pg_orders_list', { status: state.status, q: state.q, page: state.page, per_page: state.per })
+		return A.ajax('pg_orders_list', { status: state.status, zone: state.zone, q: state.q, page: state.page, per_page: state.per })
 			.then(function (d) {
 				if (my !== state.req) { return; }
 				state.orders = {};
@@ -67,6 +69,36 @@
 				esc(cfg.tabs[k]) + (c !== '' ? '<span class="c">' + c + '</span>' : '') + '</button>';
 		});
 		$tabs.innerHTML = html;
+		renderAreas(counts && counts._areas);
+	}
+
+	/* Delivery area chips (Inside Dhaka city / Sub-urban / Outside Dhaka): filter inside the open status tab. */
+	function countArgs() { return { status: state.status, zone: state.zone }; }
+
+	function renderAreas(a) {
+		if (!$areas || !cfg.areas) { return; }
+		var keys = Object.keys(cfg.areas);
+		if (!keys.length) { $areas.hidden = true; return; }
+		function chip(k, label) {
+			var c = a && a[k] !== undefined ? a[k] : '';
+			return '<button type="button" class="pg-status-tab' + ((k || '') === state.zone ? ' is-active' : '') + '" data-area="' + esc(k) + '">' +
+				esc(label) + (c !== '' ? '<span class="c">' + c + '</span>' : '') + '</button>';
+		}
+		var html = chip('', 'All areas');
+		keys.forEach(function (k) { html += chip(k, cfg.areas[k]); });
+		$areas.innerHTML = html;
+	}
+
+	if ($areas) {
+		$areas.addEventListener('click', function (e) {
+			var t = e.target.closest('[data-area]');
+			if (!t) { return; }
+			state.zone = t.getAttribute('data-area') || '';
+			state.page = 1;
+			state.selected.clear();
+			persist();
+			load();
+		});
 	}
 
 	function renderKpis(k) {
@@ -273,7 +305,7 @@
 			A.ajax(mode === 'receive' ? 'pg_ret_receive' : 'pg_ret_save', { order_id: id, items: JSON.stringify(items) }).then(function (d) {
 				m.close(); replaceCard(d.order);
 				A.toast(mode === 'receive' ? 'স্টকে যোগ হয়েছে' : 'সেভ হয়েছে', 'ok');
-				A.ajax('pg_orders_counts', {}).then(renderTabs).catch(function () {});
+				A.ajax('pg_orders_counts', countArgs()).then(renderTabs).catch(function () {});
 			}).catch(function (e) { A.toast(e.message, 'bad'); A.busy(b, false); });
 		});
 	}
@@ -283,7 +315,7 @@
 			'<div class="pg-form-actions"><button class="pg-btn" data-close>বাতিল</button><button class="pg-btn pg-btn-primary" data-go>হ্যাঁ, বন্ধ করুন</button></div>', { center: true });
 		m.body.querySelector('[data-go]').addEventListener('click', function () {
 			var b = this; A.busy(b, true);
-			A.ajax('pg_ret_close', { order_id: id }).then(function (d) { m.close(); replaceCard(d.order); A.ajax('pg_orders_counts', {}).then(renderTabs).catch(function () {}); })
+			A.ajax('pg_ret_close', { order_id: id }).then(function (d) { m.close(); replaceCard(d.order); A.ajax('pg_orders_counts', countArgs()).then(renderTabs).catch(function () {}); })
 				.catch(function (e) { A.toast(e.message, 'bad'); A.busy(b, false); });
 		});
 	}
@@ -335,7 +367,7 @@
 			A.ajax('pg_ret_exchange', { order_id: id, items: JSON.stringify(back), send: JSON.stringify(picked.map(function (p) { return { id: p.id, qty: p.qty }; })), cod: m.body.querySelector('[data-cod]').value || 0 }).then(function (d) {
 				m.close(); replaceCard(d.order);
 				A.toast('এক্সচেঞ্জ অর্ডার #' + d.exchange.number + ' তৈরি হয়েছে (Confirmed ট্যাবে)', 'ok');
-				A.ajax('pg_orders_counts', {}).then(renderTabs).catch(function () {});
+				A.ajax('pg_orders_counts', countArgs()).then(renderTabs).catch(function () {});
 			}).catch(function (e) { A.toast(e.message, 'bad'); A.busy(b, false); });
 		});
 	}
@@ -367,7 +399,7 @@
 			A.ajax('pg_ret_resend', { order_id: id, items: JSON.stringify(miss), cod: $cod.value || 0 }).then(function (d) {
 				m.close(); replaceCard(d.order);
 				A.toast('নতুন পার্সেল অর্ডার #' + d.resend.number + ' তৈরি হয়েছে (Confirmed ট্যাবে)', 'ok');
-				A.ajax('pg_orders_counts', {}).then(renderTabs).catch(function () {});
+				A.ajax('pg_orders_counts', countArgs()).then(renderTabs).catch(function () {});
 			}).catch(function (e) { A.toast(e.message, 'bad'); A.busy(b, false); });
 		});
 	}
@@ -447,7 +479,7 @@
 		A.ajax('pg_confirm_set', { order_id: id, undo: undo ? 1 : 0 }).then(function (d) {
 			A.toast(d.message, 'ok');
 			applyCard(d.order);
-			A.ajax('pg_orders_counts', {}).then(renderTabs).catch(function () {});
+			A.ajax('pg_orders_counts', countArgs()).then(renderTabs).catch(function () {});
 		}).catch(function (err) { A.toast(err.message, 'bad'); A.busy(el, false); });
 	}
 
@@ -1118,7 +1150,7 @@
 				A.ajax('pg_call_outcome', { order_id: id, outcome: el.getAttribute('data-out') }).then(function (d) {
 					A.toast(d.message, 'ok');
 					applyCard(d.order);
-					A.ajax('pg_orders_counts', {}).then(renderTabs).catch(function () {});
+					A.ajax('pg_orders_counts', countArgs()).then(renderTabs).catch(function () {});
 				}).catch(function (err) { A.toast(err.message, 'bad'); A.busy(el, false); });
 				break;
 			case 'unconfirm': setConfirm(id, el, true); break;
