@@ -24,6 +24,14 @@ that go into one combo and how many of each. The combo keeps no stock of its own
 components out of stock, a cancelled order, a removed line or a restocking refund puts them back, and
 the combo shows out of stock when a component runs out (unless that component allows backorders).
 
+## Delivery area filter (order list)
+
+Above the status tabs: **All areas · Inside Dhaka city · Sub-urban Dhaka · Outside Dhaka**. It works inside every
+status tab and the tab counts follow it. WooCommerce → Orders gets the same filter as a dropdown (HPOS and legacy).
+The area comes from the order's `_bdsa_zone` (written by BD Smart Address at checkout and by the New order form);
+older or REST orders get it worked out once from district / thana, the city line, the shipping method name, then the
+delivery charge. Turn it off in Settings → General.
+
 ## Store & Offers (Settings → Store & Offers)
 
 Everything is off or empty until it is set, so a new site changes nothing.

@@ -78,6 +78,8 @@ body.pg-app .notice:not(.pg-keep), body.pg-app #wpfooter { display: none; }
 .pg-tabs, .pg-status-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px; scrollbar-width: thin; }
 .pg-tab, .pg-status-tab { flex: 0 0 auto; padding: 8px 14px; border-radius: 999px; background: #fff; border: 1px solid var(--pg-line); color: var(--pg-ink-2); font-weight: 600; text-decoration: none; cursor: pointer; font-size: 13px; }
 .pg-tab.is-active, .pg-status-tab.is-active { background: var(--pg-primary); color: #fff; border-color: var(--pg-primary); }
+.pg-area-tabs { margin-bottom: 6px; }
+.pg-area-tabs .pg-status-tab { padding: 6px 12px; font-size: 12.5px; }
 .pg-status-tab .c { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; background: rgba(15, 23, 42, .08); font-size: 12px; }
 .pg-status-tab.is-active .c { background: rgba(255, 255, 255, .22); }
 
