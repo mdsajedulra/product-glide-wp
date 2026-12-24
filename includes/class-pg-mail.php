@@ -372,6 +372,9 @@ class PG_Mail {
 			return array( false, __( 'Type a valid email address.', 'product-glide' ) );
 		}
 		$a                = self::account( $which );
+		if ( 'camp' === $which && ! self::account_ready( $a ) ) {
+			return array( false, self::not_ready_msg( $a ) );
+		}
 		self::$ctx        = 'test';
 		self::$acct       = 'camp' === $which ? 'camp' : 'main';
 		self::$last_error = '';
@@ -385,8 +388,38 @@ class PG_Mail {
 			update_option( $key, array( 'time' => time(), 'ok' => 1, 'to' => $to, 'msg' => '', 'from' => $a['from'] ), false );
 			return array( true, __( 'Sent. Check the inbox (and the spam folder) of that address.', 'product-glide' ) );
 		}
-		update_option( $key, array( 'time' => time(), 'ok' => 0, 'to' => $to, 'msg' => self::$last_error, 'from' => $a['from'] ), false );
-		return array( false, self::$last_error ? self::$last_error : __( 'Sending failed.', 'product-glide' ) );
+		$msg = self::explain_error( self::$last_error, $a );
+		update_option( $key, array( 'time' => time(), 'ok' => 0, 'to' => $to, 'msg' => $msg, 'from' => $a['from'] ), false );
+		return array( false, $msg ? $msg : __( 'Sending failed.', 'product-glide' ) );
+	}
+
+	/** Why a mailbox cannot send yet, in plain words. */
+	private static function not_ready_msg( array $a ) {
+		if ( empty( $a['user'] ) ) {
+			return __( 'This mailbox has no address (username) yet.', 'product-glide' );
+		}
+		if ( empty( $a['pass'] ) ) {
+			/* translators: %s: mailbox address */
+			return sprintf( __( 'No password is saved for %s yet. Type it and press Save first.', 'product-glide' ), $a['user'] );
+		}
+		return __( 'This mailbox is not fully set up yet (server or From address missing).', 'product-glide' );
+	}
+
+	/** Turn a raw PHPMailer error into a message that says which mailbox failed and what to check. */
+	public static function explain_error( $err, array $a ) {
+		$err = (string) $err;
+		if ( false !== stripos( $err, 'authenticate' ) ) {
+			/* translators: 1: mailbox address, 2: server */
+			return sprintf( __( 'Login failed for %1$s on %2$s: the mail server says this address and password do not match. Check that %1$s is a real mailbox (not an alias or forwarder), re-type its password here (or reset it at your email host) and press Save, then test again.', 'product-glide' ), $a['user'], $a['host'] );
+		}
+		if ( false !== stripos( $err, 'connect' ) ) {
+			/* translators: 1: server, 2: port */
+			return sprintf( __( 'Could not reach %1$s on port %2$d. Check the server and port.', 'product-glide' ), $a['host'], (int) $a['port'] );
+		}
+		if ( false !== stripos( $err, 'instantiate mail' ) ) {
+			return __( 'This mailbox is not set up yet, so the server tried plain PHP mail, which this host does not allow. Save the mailbox password first.', 'product-glide' );
+		}
+		return $err;
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -1149,6 +1182,10 @@ class PG_Mail {
 			'List-Unsubscribe: <' . add_query_arg( 'one', 1, $unsub ) . '>, <mailto:' . self::camp_from_email() . '?subject=unsubscribe>',
 			'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
 		);
+		$a = self::account( 'camp' );
+		if ( ! self::account_ready( $a ) ) {
+			return array( false, self::not_ready_msg( $a ) );
+		}
 		self::$ctx        = $to_override ? 'test' : 'campaign';
 		self::$acct       = 'camp';
 		self::$alt        = self::plain( $c, $contact, $send_id );
@@ -1157,7 +1194,7 @@ class PG_Mail {
 		self::$ctx        = '';
 		self::$acct       = 'main';
 		self::$alt        = '';
-		return array( (bool) $ok, $ok ? '' : ( self::$last_error ? self::$last_error : 'wp_mail returned false' ) );
+		return array( (bool) $ok, $ok ? '' : ( self::$last_error ? self::explain_error( self::$last_error, $a ) : 'wp_mail returned false' ) );
 	}
 
 	/** A real contact for previews and tests: that address if it is on the list, else the one with most orders. */
