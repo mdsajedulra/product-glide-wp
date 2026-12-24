@@ -104,9 +104,32 @@ class PG_Invoice_Mozhu {
 		return array_slice( $pool[ $id % count( $pool ) ], 0, 3 );
 	}
 
+	/** Shop name for the header: invoice company name, else the shop name in settings. */
+	private static function brand_name() {
+		$n = trim( (string) PG_Settings::get( 'inv_company', '' ) );
+		return '' !== $n ? $n : PG_WhatsApp::brand();
+	}
+
+	private static function brand_sub() {
+		return trim( (string) PG_Settings::get( 'inv_brand_sub', '' ) );
+	}
+
+	private static function facebook() {
+		return preg_replace( '#^https?://(www\.)?#', '', rtrim( trim( (string) PG_Settings::get( 'inv_facebook', '' ) ), '/' ) );
+	}
+
+	private static function web( array $co ) {
+		$w = ! empty( $co['website'] ) ? $co['website'] : home_url( '/' );
+		return preg_replace( '#^https?://#', '', rtrim( $w, '/' ) );
+	}
+
+	private static function phone( array $co ) {
+		return ! empty( $co['phone'] ) ? $co['phone'] : (string) PG_Settings::get( 'hotline', '' );
+	}
+
 	private static function qr_text() {
 		$t = trim( (string) PG_Settings::get( 'inv_qr', '' ) );
-		return '' !== $t ? $t : 'https://mozhubd.com';
+		return '' !== $t ? $t : home_url( '/' );
 	}
 
 	private static function qr_label() {
@@ -220,7 +243,7 @@ CSS;
 	<header class="mz-head">
 		<div class="mz-brand">
 			<?php echo self::bamboo( 30 ); // phpcs:ignore ?>
-			<div><div class="mz-brand-name">মোচু</div><div class="mz-brand-sub">MOZHU · 墨竹</div></div>
+			<div><div class="mz-brand-name"><?php echo esc_html( self::brand_name() ); ?></div><?php if ( '' !== self::brand_sub() ) : ?><div class="mz-brand-sub"><?php echo esc_html( self::brand_sub() ); ?></div><?php endif; ?></div>
 		</div>
 		<div class="mz-title"><b><?php echo esc_html( $right_title ); ?></b><span><?php echo esc_html( $right_sub ); ?></span></div>
 	</header>
@@ -231,8 +254,8 @@ CSS;
 	private static function front( array $o, array $co, array $lessons ) {
 		ob_start();
 		$words = count( $o['items'] ) <= 4 ? self::front_words( $lessons, $o['id'] ) : array();
-		$web   = $co['website'] ? preg_replace( '#^https?://#', '', rtrim( $co['website'], '/' ) ) : 'mozhubd.com';
-		$ph    = $co['phone'] ? $co['phone'] : '01516549037';
+		$web   = self::web( $co );
+		$ph    = self::phone( $co );
 		?>
 <div class="mz-slot mz-front">
 	<?php echo self::brand_head( 'ইনভয়েস', '#' . $o['number'] . ' · ' . $o['date'] ); // phpcs:ignore ?>
@@ -288,7 +311,7 @@ CSS;
 
 	<footer class="mz-foot">
 		<span>বাঁশ নুয়ে পড়ে, কিন্তু ভাঙে না।</span>
-		<span><?php echo esc_html( $web ); ?> · facebook.com/mozhubd · হোয়াটসঅ্যাপ <?php echo esc_html( $ph ); ?></span>
+		<span><?php echo esc_html( implode( ' · ', array_filter( array( $web, self::facebook(), $ph ? 'হোয়াটসঅ্যাপ ' . $ph : '' ) ) ) ); ?></span>
 	</footer>
 </div>
 		<?php
@@ -299,8 +322,8 @@ CSS;
 		ob_start();
 		$rows = self::week_words( $lessons );
 		$days = array( 'প্রথম', 'দ্বিতীয়', 'তৃতীয়', 'চতুর্থ', 'পঞ্চম', 'ষষ্ঠ', 'সপ্তম' );
-		$web  = $co['website'] ? preg_replace( '#^https?://#', '', rtrim( $co['website'], '/' ) ) : 'mozhubd.com';
-		$ph   = $co['phone'] ? $co['phone'] : '01516549037';
+		$web  = self::web( $co );
+		$ph   = self::phone( $co );
 		?>
 <div class="mz-slot mz-back">
 	<?php echo self::brand_head( 'মোচু পরিবারে স্বাগতম', 'প্রতিদিন একটু চাইনিজ' ); // phpcs:ignore ?>
@@ -335,7 +358,7 @@ CSS;
 			<div class="mz-qrcap"><?php echo esc_html( self::qr_label() ); ?></div>
 			<div class="mz-links">
 				<b>ওয়েবসাইট</b><?php echo esc_html( $web ); ?>
-				<b>ফেসবুক</b>facebook.com/mozhubd
+				<?php if ( '' !== self::facebook() ) : ?><b>ফেসবুক</b><?php echo esc_html( self::facebook() ); ?><?php endif; ?>
 				<b>হোয়াটসঅ্যাপ</b><?php echo esc_html( $ph ); ?>
 			</div>
 		</div>

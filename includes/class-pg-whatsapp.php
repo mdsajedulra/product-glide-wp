@@ -326,6 +326,16 @@ class PG_WhatsApp {
 		return '' !== $b ? $b : get_bloginfo( 'name' );
 	}
 
+	/** The channel line for messages, or '' when no channel link is set. */
+	public static function channel_line() {
+		$url = trim( (string) PG_Settings::get( 'wa_channel_url', '' ) );
+		if ( '' === $url ) {
+			return '';
+		}
+		$t = trim( (string) PG_Settings::get( 'wa_channel_text', '' ) );
+		return ( '' !== $t ? $t . ': ' : '' ) . $url;
+	}
+
 	public static function vars_for( WC_Order $order ) {
 		$c = PG_Steadfast::active( $order->get_id() );
 		$vars = array(
@@ -340,6 +350,7 @@ class PG_WhatsApp {
 			'shipping' => wc_format_decimal( $order->get_shipping_total(), 0 ) . ' টাকা',
 			'courier'  => $c ? PG_Courier::label( isset( $c->provider ) ? $c->provider : 'steadfast' ) : '-',
 			'brand'    => self::brand(),
+			'channel'  => '' !== self::channel_line() ? self::channel_line() : '-', // Meta refuses an empty value
 			'pay_number' => (string) ( PG_Settings::get( 'wa_pay_number', '' ) ? PG_Settings::get( 'wa_pay_number', '' ) : PG_Settings::get( 'hotline', '-' ) ),
 			'tracking' => $c && $c->tracking_code ? $c->tracking_code : '-',
 		);

@@ -17,7 +17,7 @@ class PG_Settings {
 			// General.
 			'brand_name'          => get_bloginfo( 'name' ),
 			'logo_url'            => '',
-			'hotline'             => '01516549037',
+			'hotline'             => '',
 			'shop_address'        => '',
 			'items_per_slip'      => 3,
 			'invoice_footer'      => 'ধন্যবাদ! আমাদের সাথে কেনাকাটার জন্য।',
@@ -95,6 +95,10 @@ class PG_Settings {
 			'wa_verify_token'     => '',
 			'wa_app_id'           => '',
 			'wa_pay_number'       => '',
+			'wa_channel_url'      => '',
+			'wa_channel_text'     => 'আমাদের হোয়াটসঅ্যাপ চ্যানেলে যোগ দিন',
+			'inv_facebook'        => '',
+			'inv_brand_sub'       => '',
 			'wa_reminder_hours'   => 3,
 			'ai_reply_on'         => 0,
 			'ai_reply_url'        => '',
@@ -162,7 +166,7 @@ class PG_Settings {
 			exit;
 		}
 
-		$text_keys = array( 'brand_name', 'logo_url', 'hotline', 'sf_base_url', 'sf_default_note', 'wa_phone_id', 'wa_waba_id', 'wa_lang', 'wa_api_version', 'or_model', 'inv_logo', 'inv_company', 'inv_website', 'inv_phone', 'inv_email', 'inv_qr_label', 'gh_repo', 'cb_client_id', 'cb_store_id', 'cb_default_note', 'cb_webhook_secret', 'sf_pickup_address', 'sf_pickup_phone', 'sf_pickup_note', 'del_suburb_list', 'wa_pay_number', 'ai_reply_url' );
+		$text_keys = array( 'brand_name', 'logo_url', 'hotline', 'sf_base_url', 'sf_default_note', 'wa_phone_id', 'wa_waba_id', 'wa_lang', 'wa_api_version', 'or_model', 'inv_logo', 'inv_company', 'inv_website', 'inv_phone', 'inv_email', 'inv_qr_label', 'gh_repo', 'cb_client_id', 'cb_store_id', 'cb_default_note', 'cb_webhook_secret', 'sf_pickup_address', 'sf_pickup_phone', 'sf_pickup_note', 'del_suburb_list', 'wa_pay_number', 'ai_reply_url', 'wa_channel_url', 'wa_channel_text', 'inv_facebook', 'inv_brand_sub' );
 		foreach ( $text_keys as $k ) {
 			if ( isset( $in[ $k ] ) ) {
 				$new[ $k ] = in_array( $k, array( 'logo_url', 'sf_base_url', 'inv_logo', 'ai_reply_url' ), true ) ? esc_url_raw( trim( $in[ $k ] ) ) : sanitize_text_field( $in[ $k ] );
@@ -377,6 +381,8 @@ class PG_Settings {
 					case 'whatsapp':
 						echo '<div class="pg-grid pg-grid-2">';
 						self::field_text( 'wa_pay_number', __( 'bKash / Nagad number for advance payment messages', 'product-glide' ), $s );
+						self::field_text( 'wa_channel_url', __( 'WhatsApp channel link (added to the courier and delivered messages; empty = no channel line)', 'product-glide' ), $s );
+						self::field_text( 'wa_channel_text', __( 'Channel line text (the link is added after it)', 'product-glide' ), $s );
 						self::field_number( 'wa_reminder_hours', __( 'Send the confirmation reminder after (hours without a reply)', 'product-glide' ), $s );
 						echo '</div>';
 						echo '<p class="pg-muted">' . esc_html__( 'Automatic messages (except the new-order message) are held between 9 PM and 9 AM and go out in the morning.', 'product-glide' ) . '</p>';
@@ -433,6 +439,8 @@ class PG_Settings {
 						</div>
 						<?php
 						self::field_auto( 'inv_company', __( 'Company name', 'product-glide' ), $s, $auto['company'] );
+						self::field_text( 'inv_brand_sub', __( 'Line under the name (Mozhu invoice design; empty = none)', 'product-glide' ), $s );
+						self::field_text( 'inv_facebook', __( 'Facebook page address (Mozhu invoice design; empty = none)', 'product-glide' ), $s );
 						self::field_auto( 'inv_website', __( 'Website', 'product-glide' ), $s, $auto['website'] );
 						self::field_auto( 'inv_phone', __( 'Phone number', 'product-glide' ), $s, $auto['phone'] );
 						self::field_auto( 'inv_email', __( 'Email (shown on the courier slip)', 'product-glide' ), $s, $auto['email'] );

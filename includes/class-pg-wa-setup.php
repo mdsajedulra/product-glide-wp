@@ -212,6 +212,15 @@ class PG_WA_Setup {
 				'text'    => "আসসালামু আলাইকুম {{1}},\nআপনার অর্ডার #{{2}} কুরিয়ারে পাঠানো হয়েছে।\n\nকুরিয়ার: {{3}}\nট্র্যাকিং কোড: {{4}}\nডেলিভারির সময় পরিশোধ করবেন: {{5}}\n\nডেলিভারিম্যান কল করলে অনুগ্রহ করে ফোনটি রিসিভ করবেন।",
 				'buttons' => array(),
 			),
+			'shipped_ch' => array(
+				'name'    => 'pg_order_shipped_ch',
+				'label'   => 'Sent to courier, with channel link',
+				'trigger' => 'courier_sent',
+				'needs'   => 'channel',
+				'vars'    => array( 'name', 'order_id', 'courier', 'tracking', 'cod', 'channel' ),
+				'text'    => "আসসালামু আলাইকুম {{1}},\nআপনার অর্ডার #{{2}} কুরিয়ারে পাঠানো হয়েছে।\n\nকুরিয়ার: {{3}}\nট্র্যাকিং কোড: {{4}}\nডেলিভারির সময় পরিশোধ করবেন: {{5}}\n\n{{6}}\n\nডেলিভারিম্যান কল করলে অনুগ্রহ করে ফোনটি রিসিভ করবেন।",
+				'buttons' => array(),
+			),
 			'resched'   => array(
 				'name'    => 'pg_resched_due',
 				'label'   => 'Rescheduled date arrived',
@@ -234,6 +243,15 @@ class PG_WA_Setup {
 				'trigger' => 'completed',
 				'vars'    => array( 'name', 'order_id', 'brand' ),
 				'text'    => "আসসালামু আলাইকুম {{1}},\nআপনার অর্ডার #{{2}} ডেলিভারি সম্পন্ন হয়েছে। {{3}} থেকে কেনাকাটার জন্য ধন্যবাদ। প্রোডাক্ট নিয়ে কোনো সমস্যা বা প্রশ্ন থাকলে এই চ্যাটেই জানাবেন।",
+				'buttons' => array(),
+			),
+			'delivered_ch' => array(
+				'name'    => 'pg_order_delivered_ch',
+				'label'   => 'Delivered, with channel link',
+				'trigger' => 'completed',
+				'needs'   => 'channel',
+				'vars'    => array( 'name', 'order_id', 'brand', 'channel' ),
+				'text'    => "আসসালামু আলাইকুম {{1}},\nআপনার অর্ডার #{{2}} ডেলিভারি সম্পন্ন হয়েছে। {{3}} থেকে কেনাকাটার জন্য ধন্যবাদ।\n\n{{4}}\n\nপ্রোডাক্ট নিয়ে কোনো সমস্যা বা প্রশ্ন থাকলে এই চ্যাটেই জানাবেন।",
 				'buttons' => array(),
 			),
 			'cancelled' => array(
@@ -299,6 +317,7 @@ class PG_WA_Setup {
 			'word1'      => '你好 (নি হাও) = হ্যালো',
 			'word2'      => '谢谢 (স্বিয়ে স্বিয়ে) = ধন্যবাদ',
 			'word3'      => '再见 (চাই যিয়েন) = আবার দেখা',
+			'channel'    => 'আমাদের হোয়াটসঅ্যাপ চ্যানেলে যোগ দিন: https://whatsapp.com/channel/0029VaExample',
 		);
 		return isset( $map[ $var ] ) ? $map[ $var ] : '-';
 	}
@@ -378,6 +397,43 @@ class PG_WA_Setup {
 		return $res;
 	}
 
+	/**
+	 * Which of two templates for one trigger to use: the "with channel link" one when a channel
+	 * link is set and Meta approved it, otherwise the plain one.
+	 */
+	private static function should_use( $d, $defs, $have, $channel ) {
+		if ( ! empty( $d['needs'] ) && 'channel' === $d['needs'] ) {
+			return $channel;
+		}
+		if ( $channel && ! is_wp_error( $have ) ) {
+			foreach ( $defs as $o ) {
+				if ( ! empty( $o['needs'] ) && $o['trigger'] === $d['trigger'] && isset( $have[ $o['name'] ] ) && 'approved' === $have[ $o['name'] ]['status'] ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * The manual "Send WA" button may only use one of Product Glide's own templates, whose shop
+	 * name comes from settings. An older template with a fixed shop name in its text is swapped
+	 * for the new-order message.
+	 */
+	private static function retire_fixed_manual( $have ) {
+		global $wpdb;
+		if ( is_wp_error( $have ) || ! isset( $have['pg_order_new'] ) || 'approved' !== $have['pg_order_new']['status'] ) {
+			return;
+		}
+		$own = wp_list_pluck( self::defs(), 'name' );
+		$t   = PG_Install::table( 'wa_templates' );
+		foreach ( PG_WhatsApp::mappings() as $row ) {
+			if ( 'manual' === $row->trigger_status && ! in_array( $row->template_name, $own, true ) ) {
+				$wpdb->update( $t, array( 'template_name' => 'pg_order_new', 'language' => $have['pg_order_new']['lang'], 'variables' => 'name,brand,order_id,items,total', 'has_header_text' => 0 ), array( 'id' => $row->id ) ); // phpcs:ignore
+			}
+		}
+	}
+
 	/** Approved template → it becomes the message for its trigger (replacing whatever was there). */
 	private static function use_def( $d, $lang ) {
 		global $wpdb;
@@ -424,9 +480,11 @@ class PG_WA_Setup {
 		foreach ( wc_get_order_statuses() as $k => $l ) {
 			$labels[ substr( $k, 3 ) ] = 'Status: ' . $l;
 		}
-		foreach ( self::defs() as $key => $d ) {
+		$defs    = self::defs();
+		$channel = '' !== PG_WhatsApp::channel_line();
+		foreach ( $defs as $key => $d ) {
 			$st = is_wp_error( $have ) ? 'unknown' : ( isset( $have[ $d['name'] ] ) ? $have[ $d['name'] ]['status'] : 'missing' );
-			if ( 'approved' === $st ) {
+			if ( 'approved' === $st && self::should_use( $d, $defs, $have, $channel ) ) {
 				self::use_def( $d, $have[ $d['name'] ]['lang'] );
 			}
 			if ( in_array( $st, array( 'pending', 'in_review' ), true ) ) {
@@ -443,6 +501,7 @@ class PG_WA_Setup {
 				'buttons' => $d['buttons'],
 			);
 		}
+		self::retire_fixed_manual( $have );
 		$out['pending'] = $pending;
 		$out['missing'] = count( array_filter( $out['templates'], function ( $t ) { return 'missing' === $t['status']; } ) );
 		if ( ! $pending ) {
