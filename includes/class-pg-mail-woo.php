@@ -106,7 +106,9 @@ class PG_Mail_Woo {
 		if ( ! is_object( $email ) || ( 'pg_shipped' !== $email->id && ! self::active() ) ) {
 			return $value;
 		}
-		if ( '' !== trim( (string) $email->get_option( $key ) ) ) {
+		// Read the saved setting itself: WooCommerce fills an empty one with its default.
+		$raw = get_option( $email->get_option_key(), array() );
+		if ( is_array( $raw ) && isset( $raw[ $key ] ) && '' !== trim( (string) $raw[ $key ] ) ) {
 			return $value;
 		}
 		$t = self::texts( $email->id, $email );
