@@ -285,7 +285,9 @@ class PG_Mail_Woo {
 		if ( 'customer_completed_order' === $id ) {
 			$h .= self::cta( $accent );
 		}
-		if ( ! empty( $v['additional_content'] ) ) {
+		// WooCommerce's stock "Thanks for using..." line is left out; text the shop typed itself is kept.
+		$raw = get_option( $email->get_option_key(), array() );
+		if ( ! empty( $v['additional_content'] ) && is_array( $raw ) && ! empty( $raw['additional_content'] ) ) {
 			$h .= '<div style="margin:0 0 14px;font-size:15px;">' . wp_kses_post( wpautop( wptexturize( $v['additional_content'] ) ) ) . '</div>';
 		}
 		$h .= self::help( $l );
