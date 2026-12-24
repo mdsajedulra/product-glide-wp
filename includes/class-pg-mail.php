@@ -819,31 +819,128 @@ class PG_Mail {
 		return '';
 	}
 
-	/** Replace merge tags in a campaign text. */
-	private static function merge( $text, $contact, $send_id ) {
+	/* ------------------------------------------------------------------ */
+	/* What each customer bought                                           */
+	/* ------------------------------------------------------------------ */
+
+	private static $books_cache = array();
+
+	/**
+	 * Products this email address bought in orders with the list statuses. Combos are
+	 * opened into their books. Returns [ ['name','img','url'] ... ] newest first.
+	 */
+	public static function contact_books( $email ) {
+		$email = strtolower( trim( (string) $email ) );
+		if ( '' === $email ) {
+			return array();
+		}
+		if ( isset( self::$books_cache[ $email ] ) ) {
+			return self::$books_cache[ $email ];
+		}
+		$statuses = (array) self::get( 'import_statuses' );
+		$orders   = $statuses ? wc_get_orders( array( 'billing_email' => $email, 'status' => $statuses, 'limit' => 20, 'orderby' => 'date', 'order' => 'DESC', 'type' => 'shop_order' ) ) : array();
+		$ids      = array();
+		$loose    = array();
+		foreach ( $orders as $order ) {
+			foreach ( $order->get_items( 'line_item' ) as $item ) {
+				$pid = (int) $item->get_product_id();
+				$p   = $pid ? wc_get_product( $pid ) : null;
+				if ( ! $p ) {
+					$loose[ $item->get_name() ] = true;
+					continue;
+				}
+				$parts = class_exists( 'PG_Combo' ) ? (array) PG_Combo::components( $p ) : array();
+				if ( $parts ) {
+					foreach ( array_keys( $parts ) as $cid ) {
+						$ids[ (int) $cid ] = true;
+					}
+				} else {
+					$ids[ $pid ] = true;
+				}
+			}
+		}
+		$out = array();
+		foreach ( array_keys( $ids ) as $pid ) {
+			$p = wc_get_product( $pid );
+			if ( ! $p ) {
+				continue;
+			}
+			$img   = $p->get_image_id() ? wp_get_attachment_image_url( $p->get_image_id(), 'woocommerce_thumbnail' ) : '';
+			$out[] = array(
+				'name' => wp_strip_all_tags( $p->get_name() ),
+				'img'  => $img ? $img : '',
+				'url'  => 'publish' === $p->get_status() && $p->is_visible() ? get_permalink( $pid ) : '',
+			);
+		}
+		foreach ( array_keys( $loose ) as $name ) {
+			$out[] = array( 'name' => wp_strip_all_tags( $name ), 'img' => '', 'url' => '' );
+		}
+		self::$books_cache[ $email ] = $out;
+		return $out;
+	}
+
+	/** "A", "A ও B", "A, B ও C". */
+	private static function join_names( array $names ) {
+		$names = array_values( array_filter( array_map( 'trim', $names ) ) );
+		if ( count( $names ) < 2 ) {
+			return implode( '', $names );
+		}
+		$last = array_pop( $names );
+		return implode( ', ', $names ) . ' ও ' . $last;
+	}
+
+	/** Book cards for the mail. */
+	private static function books_html( array $books ) {
+		if ( ! $books ) {
+			return '';
+		}
+		$books = array_slice( $books, 0, 4 );
+		$color = get_option( 'woocommerce_email_base_color', '#1e3a8a' );
+		$html  = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 18px;border-collapse:separate;border-spacing:0 10px;">';
+		foreach ( $books as $b ) {
+			$img   = $b['img'] ? '<img src="' . esc_url( $b['img'] ) . '" width="64" height="64" alt="" style="display:block;width:64px;height:64px;border-radius:10px;object-fit:cover;border:0;">' : '<div style="width:64px;height:64px;border-radius:10px;background:#f3ece0;"></div>';
+			$title = esc_html( $b['name'] );
+			$link  = $b['url'] ? '<br><a href="' . esc_url( $b['url'] ) . '" style="font-size:13px;color:' . esc_attr( $color ) . ';text-decoration:none;">বইটির পাতা দেখুন &rsaquo;</a>' : '';
+			$html .= '<tr><td width="76" style="padding:10px 0 10px 12px;background:#fbf8f2;border-radius:12px 0 0 12px;vertical-align:middle;">' . $img . '</td><td style="padding:10px 14px;background:#fbf8f2;border-radius:0 12px 12px 0;vertical-align:middle;font-size:16px;line-height:1.5;color:#1c1c1a;"><b>' . $title . '</b>' . $link . '</td></tr>';
+		}
+		return $html . '</table>';
+	}
+
+	/** Replace merge tags in a campaign text. $email = the contact's address (for {books}). */
+	private static function merge( $text, $contact, $send_id, $plain = false ) {
 		$name  = trim( (string) ( $contact ? $contact->name : '' ) );
 		$first = self::first_name( $name );
 		$tok   = $contact ? $contact->token : 'preview';
-		// {first_name|fallback} and {name|fallback}.
+		$email = $contact && ! empty( $contact->email ) ? $contact->email : '';
+		// {first_name|fallback}, {name|fallback}, {book_names|fallback}.
 		$text = preg_replace_callback(
-			'/\{(first_name|name)\|([^}]*)\}/u',
-			function ( $m ) use ( $first, $name ) {
-				$v = 'first_name' === $m[1] ? $first : $name;
+			'/\{(first_name|name|book_names)\|([^}]*)\}/u',
+			function ( $m ) use ( $first, $name, $email ) {
+				if ( 'book_names' === $m[1] ) {
+					$v = self::join_names( wp_list_pluck( self::contact_books( $email ), 'name' ) );
+				} else {
+					$v = 'first_name' === $m[1] ? $first : $name;
+				}
 				return esc_html( '' !== $v ? $v : $m[2] );
 			},
 			$text
 		);
-		return strtr(
-			$text,
-			array(
-				'{name}'            => esc_html( $name ),
-				'{first_name}'      => esc_html( $first ),
-				'{brand}'           => esc_html( self::from_name() ),
-				'{site_url}'        => esc_url( home_url( '/' ) ),
-				'{optin_url}'       => esc_url( self::optin_url( $tok, $send_id ) ),
-				'{unsubscribe_url}' => esc_url( self::unsub_url( $tok, $send_id ) ),
-			)
+		$map = array(
+			'{name}'            => esc_html( $name ),
+			'{first_name}'      => esc_html( $first ),
+			'{brand}'           => esc_html( self::from_name() ),
+			'{site_url}'        => esc_url( home_url( '/' ) ),
+			'{optin_url}'       => esc_url( self::optin_url( $tok, $send_id ) ),
+			'{unsubscribe_url}' => esc_url( self::unsub_url( $tok, $send_id ) ),
 		);
+		if ( false !== strpos( $text, '{book_names}' ) ) {
+			$map['{book_names}'] = esc_html( self::join_names( wp_list_pluck( self::contact_books( $email ), 'name' ) ) );
+		}
+		if ( false !== strpos( $text, '{books}' ) ) {
+			$books         = self::contact_books( $email );
+			$map['{books}'] = $plain ? implode( "\n", array_map( function ( $b ) { return '- ' . $b['name']; }, $books ) ) : self::books_html( $books );
+		}
+		return strtr( $text, $map );
 	}
 
 	/** [[Button text|https://link]] becomes a coloured button. */
@@ -852,18 +949,49 @@ class PG_Mail {
 		return preg_replace_callback(
 			'/\[\[([^\]|]+)\|([^\]\s]+)\]\]/u',
 			function ( $m ) use ( $color ) {
-				return '<a href="' . esc_url( html_entity_decode( $m[2] ) ) . '" style="display:inline-block;background:' . esc_attr( $color ) . ';color:#ffffff;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">' . esc_html( trim( $m[1] ) ) . '</a>';
+				return '<a href="' . esc_url( html_entity_decode( $m[2] ) ) . '" style="display:inline-block;background:' . esc_attr( $color ) . ';color:#ffffff;padding:13px 26px;border-radius:999px;text-decoration:none;font-weight:700;font-size:16px;line-height:1.2;">' . esc_html( trim( $m[1] ) ) . '</a>';
 			},
 			$text
 		);
 	}
 
-	/** Make plain text with line breaks into simple HTML paragraphs (HTML is kept as is). */
-	private static function to_html( $body ) {
-		if ( preg_match( '/<(p|div|table|br|h[1-6]|ul|ol)\b/i', $body ) ) {
-			return $body;
+	private static function has_html( $body ) {
+		return (bool) preg_match( '/<(p|div|table|br|h[1-6]|ul|ol)\b/i', $body );
+	}
+
+	/**
+	 * Plain text into styled blocks (separated by an empty line):
+	 * "# Heading", "> box text", a block holding only buttons, book cards, or a paragraph.
+	 */
+	private static function to_blocks( $body ) {
+		$color  = get_option( 'woocommerce_email_base_color', '#1e3a8a' );
+		$blocks = preg_split( "/\r?\n\s*\r?\n/", trim( str_replace( "\r", '', $body ) ) );
+		$out    = '';
+		foreach ( $blocks as $bl ) {
+			$bl = trim( $bl );
+			if ( '' === $bl ) {
+				continue;
+			}
+			if ( 0 === strpos( $bl, '<table' ) ) {
+				$out .= $bl;
+				continue;
+			}
+			if ( 0 === strpos( $bl, '# ' ) ) {
+				$out .= '<h1 style="margin:0 0 14px;font-size:24px;line-height:1.4;font-weight:700;color:#1c1c1a;">' . substr( $bl, 2 ) . '</h1>';
+				continue;
+			}
+			if ( 0 === strpos( $bl, '> ' ) || 0 === strpos( $bl, '>' ) ) {
+				$inner = preg_replace( '/^>\s?/m', '', $bl );
+				$out  .= '<div style="margin:6px 0 20px;padding:16px 18px;background:#fbf8f2;border-left:4px solid ' . esc_attr( $color ) . ';border-radius:10px;font-size:15px;line-height:1.75;color:#2b2b28;">' . nl2br( $inner ) . '</div>';
+				continue;
+			}
+			if ( preg_match( '/^(\s*<a [^>]+>[^<]*<\/a>\s*)+$/u', $bl ) ) {
+				$out .= '<p style="margin:6px 0 22px;text-align:center;">' . $bl . '</p>';
+				continue;
+			}
+			$out .= '<p style="margin:0 0 16px;">' . nl2br( make_clickable( $bl ) ) . '</p>';
 		}
-		return wpautop( make_clickable( $body ) );
+		return $out;
 	}
 
 	/** Rewrite links for click tracking. */
@@ -891,23 +1019,28 @@ class PG_Mail {
 		$logo   = self::logo();
 		$footer = (string) self::get( 'footer_line' );
 		$color  = get_option( 'woocommerce_email_base_color', '#1e3a8a' );
+		$font   = "'Noto Sans Bengali','Hind Siliguri','Segoe UI',Roboto,Arial,sans-serif";
 		ob_start();
 		?>
-<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><?php echo esc_html( $brand ); ?></title></head>
-<body style="margin:0;padding:0;background:#f4f1ea;">
-<?php if ( $preheader ) : ?><div style="display:none;max-height:0;overflow:hidden;opacity:0;"><?php echo esc_html( $preheader ); ?></div><?php endif; ?>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f1ea;"><tr><td align="center" style="padding:24px 12px;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
-<tr><td style="padding:22px 28px 6px;text-align:center;border-top:4px solid <?php echo esc_attr( $color ); ?>;">
-<?php if ( $logo ) : ?><img src="<?php echo esc_url( $logo ); ?>" alt="<?php echo esc_attr( $brand ); ?>" style="max-height:56px;max-width:200px;border:0;"><?php else : ?><div style="font:700 20px Arial,sans-serif;color:#1c1c1a;"><?php echo esc_html( $brand ); ?></div><?php endif; ?>
+<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light"><title><?php echo esc_html( $brand ); ?></title></head>
+<body style="margin:0;padding:0;background:#f6f1e7;">
+<?php if ( $preheader ) : ?><div style="display:none;max-height:0;overflow:hidden;opacity:0;"><?php echo esc_html( $preheader ); ?>&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;</div><?php endif; ?>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f1e7;"><tr><td align="center" style="padding:28px 12px 32px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;">
+<tr><td style="padding:0 0 16px;text-align:center;">
+<?php if ( $logo ) : ?><img src="<?php echo esc_url( $logo ); ?>" alt="<?php echo esc_attr( $brand ); ?>" width="56" style="width:56px;max-width:56px;height:auto;border:0;border-radius:12px;"><?php endif; ?>
+<div style="font-family:<?php echo esc_attr( $font ); ?>;font-size:15px;font-weight:700;color:#1c1c1a;margin-top:6px;letter-spacing:.2px;"><?php echo esc_html( $brand ); ?></div>
 </td></tr>
-<tr><td style="padding:12px 28px 24px;font-family:'Noto Sans Bengali','Hind Siliguri',Arial,sans-serif;font-size:16px;line-height:1.75;color:#1c1c1a;">
+<tr><td style="background:#ffffff;border-radius:18px;border:1px solid #ece3d3;overflow:hidden;">
+<div style="height:5px;background:<?php echo esc_attr( $color ); ?>;border-radius:18px 18px 0 0;line-height:5px;font-size:0;">&nbsp;</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:30px 32px 28px;font-family:<?php echo esc_attr( $font ); ?>;font-size:16px;line-height:1.8;color:#2b2b28;">
 <?php echo $inner; // phpcs:ignore -- built from sanitized campaign content. ?>
+</td></tr></table>
 </td></tr>
-<tr><td style="padding:16px 28px 22px;border-top:1px solid #eee;font-family:'Noto Sans Bengali',Arial,sans-serif;font-size:12px;line-height:1.6;color:#777;text-align:center;">
+<tr><td style="padding:20px 24px 0;font-family:<?php echo esc_attr( $font ); ?>;font-size:12px;line-height:1.7;color:#8a8478;text-align:center;">
 <?php echo esc_html( $footer ? $footer : $brand ); ?><br>
-<a href="<?php echo esc_url( home_url( '/' ) ); ?>" style="color:#777;"><?php echo esc_html( wp_parse_url( home_url(), PHP_URL_HOST ) ); ?></a>
-<?php if ( $unsub_url ) : ?><br><a href="<?php echo esc_url( $unsub_url ); ?>" style="color:#777;"><?php esc_html_e( 'Unsubscribe', 'product-glide' ); ?> / আনসাবস্ক্রাইব</a><?php endif; ?>
+<a href="<?php echo esc_url( home_url( '/' ) ); ?>" style="color:#8a8478;text-decoration:none;"><?php echo esc_html( wp_parse_url( home_url(), PHP_URL_HOST ) ); ?></a>
+<?php if ( $unsub_url ) : ?> &nbsp;·&nbsp; <a href="<?php echo esc_url( $unsub_url ); ?>" style="color:#8a8478;"><?php echo esc_html( 'আর মেইল চাই না' ); ?></a><?php endif; ?>
 </td></tr></table>
 </td></tr></table>
 </body></html>
@@ -918,17 +1051,21 @@ class PG_Mail {
 	/** Full HTML for one recipient (or a preview when $contact is null). */
 	public static function render_campaign( $c, $contact = null, $send_id = 0 ) {
 		$tok   = $contact ? $contact->token : 'preview';
-		$inner = self::to_html( self::buttons( self::merge( (string) $c->body, $contact, $send_id ) ) );
+		$raw   = (string) $c->body;
+		$body  = self::buttons( self::merge( $raw, $contact, $send_id ) );
+		$inner = self::has_html( $raw ) ? $body : self::to_blocks( $body );
 		$inner = self::track_links( $inner, $send_id );
 		if ( $send_id && ! empty( self::all()['track'] ) ) {
 			$inner .= '<img src="' . esc_url( self::link( 'o', array( 's' => $send_id, 'k' => self::sig( 'o' . $send_id ) ) ) ) . '" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px;">';
 		}
-		return self::wrap( $inner, self::merge( (string) $c->preheader, $contact, $send_id ), self::unsub_url( $tok, $send_id ) );
+		return self::wrap( $inner, self::merge( (string) $c->preheader, $contact, $send_id, true ), self::unsub_url( $tok, $send_id ) );
 	}
 
 	private static function plain( $c, $contact, $send_id ) {
-		$text = self::merge( (string) $c->body, $contact, $send_id );
+		$text = self::merge( (string) $c->body, $contact, $send_id, true );
 		$text = preg_replace( '/\[\[([^\]|]+)\|([^\]\s]+)\]\]/u', '$1: $2', $text );
+		$text = preg_replace( '/^#\s+/m', '', $text );
+		$text = preg_replace( '/^>\s?/m', '', $text );
 		$text = preg_replace( '/<a\s[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/is', '$2 ($1)', $text );
 		$text = html_entity_decode( wp_strip_all_tags( str_replace( array( '<br>', '<br/>', '<br />', '</p>' ), "\n", $text ) ) );
 		return trim( $text ) . "\n\n--\n" . self::from_name() . ' · ' . home_url( '/' ) . "\n" . __( 'Unsubscribe', 'product-glide' ) . ': ' . self::unsub_url( $contact->token, $send_id );
@@ -936,7 +1073,7 @@ class PG_Mail {
 
 	/** Send one campaign mail. Returns [ok, error]. */
 	public static function send_one( $c, $r, $to_override = '' ) {
-		$contact = (object) array( 'name' => $r->name, 'token' => $r->token );
+		$contact = (object) array( 'name' => $r->name, 'token' => $r->token, 'email' => isset( $r->email ) ? $r->email : '' );
 		$send_id = $to_override ? 0 : (int) $r->id;
 		$to      = $to_override ? $to_override : $r->email;
 		$html    = self::render_campaign( $c, $contact, $send_id );
@@ -949,19 +1086,35 @@ class PG_Mail {
 		self::$ctx        = $to_override ? 'test' : 'campaign';
 		self::$alt        = self::plain( $c, $contact, $send_id );
 		self::$last_error = '';
-		$ok               = wp_mail( $to, self::merge( (string) $c->subject, $contact, $send_id ), $html, $headers );
+		$ok               = wp_mail( $to, html_entity_decode( self::merge( (string) $c->subject, $contact, $send_id, true ) ), $html, $headers );
 		self::$ctx        = '';
 		self::$alt        = '';
 		return array( (bool) $ok, $ok ? '' : ( self::$last_error ? self::$last_error : 'wp_mail returned false' ) );
 	}
 
-	/** Send a campaign test to one address (does not count in stats). */
-	public static function test_campaign( $id, $to ) {
+	/** A real contact for previews and tests: that address if it is on the list, else the one with most orders. */
+	public static function sample_contact( $email = '', $id = 0 ) {
+		global $wpdb;
+		$t = self::contacts_table();
+		if ( $id ) {
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", $id ) ); // phpcs:ignore
+		} elseif ( $email ) {
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE email = %s", strtolower( $email ) ) ); // phpcs:ignore
+		} else {
+			$row = $wpdb->get_row( "SELECT * FROM {$t} WHERE status IN ('customer','subscribed') ORDER BY RAND() LIMIT 1" ); // phpcs:ignore
+		}
+		return $row ? $row : null;
+	}
+
+	/** Send a campaign test to one address (does not count in stats). Uses a real customer's books. */
+	public static function test_campaign( $id, $to, $contact_id = 0 ) {
 		$c = self::campaign( $id );
 		if ( ! $c || ! is_email( $to ) ) {
 			return array( false, __( 'Pick a campaign and type a valid email.', 'product-glide' ) );
 		}
-		$fake = (object) array( 'id' => 0, 'name' => wp_get_current_user()->display_name, 'token' => 'preview' );
+		$row  = self::sample_contact( $contact_id ? '' : $to, $contact_id );
+		$row  = $row ? $row : self::sample_contact();
+		$fake = (object) array( 'id' => 0, 'name' => $row ? $row->name : wp_get_current_user()->display_name, 'token' => 'preview', 'email' => $row ? $row->email : '' );
 		return self::send_one( $c, $fake, $to );
 	}
 

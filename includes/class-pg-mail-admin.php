@@ -123,9 +123,13 @@ class PG_Mail_Admin {
 		if ( ! $c ) {
 			wp_die( 'Not found' );
 		}
-		$demo = (object) array( 'name' => __( 'Customer Name', 'product-glide' ), 'token' => 'preview' );
+		$row  = PG_Mail::sample_contact( '', isset( $_GET['contact'] ) ? absint( $_GET['contact'] ) : 0 );
+		$demo = (object) array( 'name' => $row ? $row->name : __( 'Customer Name', 'product-glide' ), 'token' => 'preview', 'email' => $row ? $row->email : '' );
+		$html = PG_Mail::render_campaign( $c, $demo, 0 );
+		$next = wp_nonce_url( add_query_arg( array( 'action' => 'pg_mail_preview', 'id' => $c->id ), admin_url( 'admin-post.php' ) ), 'pg_mail_preview' );
+		$bar  = '<div style="font:13px/1.5 Arial,sans-serif;background:#1c1c1a;color:#fff;padding:8px 14px;text-align:center;">Preview as ' . esc_html( $row ? $row->name . ' (' . $row->email . ')' : 'a sample customer' ) . ' &nbsp;·&nbsp; <a style="color:#ffd27a" href="' . esc_url( $next ) . '">Show another customer</a> &nbsp;·&nbsp; Subject: ' . esc_html( html_entity_decode( $c->subject ) ) . '</div>';
 		header( 'Content-Type: text/html; charset=UTF-8' );
-		echo PG_Mail::render_campaign( $c, $demo, 0 ); // phpcs:ignore -- built from sanitized content.
+		echo preg_replace( '/(<body[^>]*>)/', '$1' . $bar, $html, 1 ); // phpcs:ignore -- built from sanitized content.
 		exit;
 	}
 
@@ -286,7 +290,7 @@ class PG_Mail_Admin {
 		echo '<div class="pg-field"><label>' . esc_html__( 'Subject', 'product-glide' ) . '</label><input type="text" name="subject" value="' . esc_attr( $v->subject ) . '" required></div>';
 		echo '<div class="pg-field"><label>' . esc_html__( 'Preview line (shown after the subject in the inbox)', 'product-glide' ) . '</label><input type="text" name="preheader" value="' . esc_attr( $v->preheader ) . '"></div>';
 		echo '<div class="pg-field"><label>' . esc_html__( 'Message', 'product-glide' ) . '</label><textarea name="body" rows="16" style="font-family:inherit">' . esc_textarea( $v->body ) . '</textarea>';
-		echo '<p class="pg-muted">' . esc_html__( 'Plain text with empty lines between paragraphs works. Tags: {first_name} {name} (with a fallback: {first_name|friend}) {brand} {site_url} {optin_url} (yes to regular mails) {unsubscribe_url}. A button: [[Button text|https://link]] or [[Yes, send me mails|{optin_url}]]. Links are counted when clicked. An unsubscribe link is added at the bottom automatically.', 'product-glide' ) . '</p></div>';
+		echo '<p class="pg-muted">' . esc_html__( 'Plain text with empty lines between paragraphs works. A block starting with "# " is a heading, one starting with "> " is a soft box. Tags: {first_name} {name} (with a fallback: {first_name|friend}) {books} (cards of the books this customer bought) {book_names} {brand} {site_url} {optin_url} (yes to regular mails) {unsubscribe_url}. A button: [[Button text|https://link]] or [[Yes, send me mails|{optin_url}]]. Links are counted when clicked. An unsubscribe link is added at the bottom automatically.', 'product-glide' ) . '</p></div>';
 		echo '<div class="pg-field"><label>' . esc_html__( 'Send to', 'product-glide' ) . '</label><select name="audience">';
 		foreach ( PG_Mail::audiences() as $k => $l ) {
 			echo '<option value="' . esc_attr( $k ) . '" ' . selected( $v->audience, $k, false ) . '>' . esc_html( $l . ' — ' . number_format_i18n( PG_Mail::audience_count( $k ) ) ) . '</option>';
