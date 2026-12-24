@@ -17,6 +17,8 @@ class PG_Mail {
 
 	/** Context of the mail being sent right now (for the log). */
 	private static $ctx = '';
+	/** Which mailbox sends the mail being sent right now: 'main' or 'camp'. */
+	private static $acct = 'main';
 	/** Plain-text part for the campaign mail being sent right now. */
 	private static $alt = '';
 	/** Last PHPMailer error text (for the test button). */
@@ -59,9 +61,16 @@ class PG_Mail {
 			'from_email'      => '',
 			'from_name'       => get_bloginfo( 'name' ),
 			'reply_to'        => '',
+			'camp_on'         => 0,
+			'camp_host'       => '',
+			'camp_user'       => '',
+			'camp_pass'       => '',
+			'camp_from_email' => '',
+			'camp_from_name'  => '',
+			'camp_reply_to'   => '',
 			'force_from'      => 1,
 			'batch'           => 15,
-			'daily_cap'       => 150,
+			'daily_cap'       => 60,
 			'track'           => 1,
 			'auto_add'        => 1,
 			'import_statuses' => array( 'completed' ),
@@ -158,10 +167,57 @@ class PG_Mail {
 		return $s['from_name'] ? $s['from_name'] : get_bloginfo( 'name' );
 	}
 
+	/**
+	 * Server and sender for one mailbox. 'camp' is the separate campaign mailbox when it is
+	 * switched on (server details left empty are taken from the main mailbox).
+	 */
+	public static function account( $which = 'main' ) {
+		$s = self::all();
+		if ( 'camp' === $which && ! empty( $s['camp_on'] ) ) {
+			$user = $s['camp_user'];
+			$from = $s['camp_from_email'] ? $s['camp_from_email'] : ( is_email( $user ) ? $user : '' );
+			return array(
+				'on'       => 1,
+				'host'     => $s['camp_host'] ? $s['camp_host'] : $s['host'],
+				'port'     => (int) $s['port'],
+				'secure'   => $s['secure'],
+				'user'     => $user,
+				'pass'     => $s['camp_pass'],
+				'from'     => $from,
+				'name'     => $s['camp_from_name'] ? $s['camp_from_name'] : self::from_name(),
+				'reply_to' => $s['camp_reply_to'],
+			);
+		}
+		return array(
+			'on'       => (int) $s['smtp_on'],
+			'host'     => $s['host'],
+			'port'     => (int) $s['port'],
+			'secure'   => $s['secure'],
+			'user'     => $s['user'],
+			'pass'     => $s['pass'],
+			'from'     => self::from_email(),
+			'name'     => self::from_name(),
+			'reply_to' => $s['reply_to'],
+		);
+	}
+
+	private static function account_ready( array $a ) {
+		return ! empty( $a['on'] ) && $a['host'] && $a['user'] && $a['pass'] && is_email( $a['from'] );
+	}
+
+	/** True when campaigns can be sent: the campaign mailbox if it is on, else the main one. */
+	public static function camp_ready() {
+		return self::account_ready( self::account( 'camp' ) );
+	}
+
+	public static function camp_from_email() {
+		return self::account( 'camp' )['from'];
+	}
+
 	public static function save( array $in ) {
 		$old = (array) get_option( self::OPT, array() );
 		$new = wp_parse_args( $old, self::defaults() );
-		foreach ( array( 'host', 'user', 'from_name', 'footer_line', 'unsub_title', 'optin_title', 'wc_footer' ) as $k ) {
+		foreach ( array( 'host', 'user', 'from_name', 'footer_line', 'unsub_title', 'optin_title', 'wc_footer', 'camp_host', 'camp_user', 'camp_from_name' ) as $k ) {
 			if ( isset( $in[ $k ] ) ) {
 				$new[ $k ] = sanitize_text_field( $in[ $k ] );
 			}
@@ -171,7 +227,7 @@ class PG_Mail {
 				$new[ $k ] = sanitize_textarea_field( $in[ $k ] );
 			}
 		}
-		foreach ( array( 'from_email', 'reply_to' ) as $k ) {
+		foreach ( array( 'from_email', 'reply_to', 'camp_from_email', 'camp_reply_to' ) as $k ) {
 			if ( isset( $in[ $k ] ) ) {
 				$v         = sanitize_email( $in[ $k ] );
 				$new[ $k ] = is_email( $v ) ? $v : '';
@@ -189,7 +245,7 @@ class PG_Mail {
 		if ( isset( $in['daily_cap'] ) ) {
 			$new['daily_cap'] = min( 5000, max( 1, absint( $in['daily_cap'] ) ) );
 		}
-		foreach ( array( 'smtp_on', 'force_from', 'track', 'auto_add', 'wc_polish' ) as $k ) {
+		foreach ( array( 'smtp_on', 'force_from', 'track', 'auto_add', 'wc_polish', 'camp_on' ) as $k ) {
 			$new[ $k ] = empty( $in[ $k ] ) ? 0 : 1;
 		}
 		$ok_status = array_map(
@@ -205,6 +261,12 @@ class PG_Mail {
 		if ( ! empty( $in['clear_pass'] ) ) {
 			$new['pass'] = '';
 		}
+		if ( isset( $in['camp_pass'] ) && '' !== trim( $in['camp_pass'] ) ) {
+			$new['camp_pass'] = self::encrypt( trim( $in['camp_pass'] ) );
+		}
+		if ( ! empty( $in['clear_camp_pass'] ) ) {
+			$new['camp_pass'] = '';
+		}
 		update_option( self::OPT, $new, false );
 		self::flush();
 	}
@@ -214,27 +276,27 @@ class PG_Mail {
 	/* ------------------------------------------------------------------ */
 
 	public static function phpmailer( $m ) {
-		if ( ! self::smtp_ready() ) {
+		$a = self::account( 'camp' === self::$acct ? 'camp' : 'main' );
+		if ( ! self::account_ready( $a ) ) {
 			return;
 		}
 		$s = self::all();
 		$m->isSMTP();
-		$m->Host       = $s['host'];
-		$m->Port       = (int) $s['port'];
-		$m->SMTPAuth   = true;
-		$m->Username   = $s['user'];
-		$m->Password   = self::decrypt( $s['pass'] );
-		$m->SMTPSecure = $s['secure'];
-		$m->SMTPAutoTLS = 'tls' === $s['secure'];
-		$m->Timeout    = 20;
-		$m->CharSet    = 'UTF-8';
-		$from          = self::from_email();
-		if ( ! empty( $s['force_from'] ) ) {
-			$m->setFrom( $from, self::from_name(), false );
+		$m->Host        = $a['host'];
+		$m->Port        = (int) $a['port'];
+		$m->SMTPAuth    = true;
+		$m->Username    = $a['user'];
+		$m->Password    = self::decrypt( $a['pass'] );
+		$m->SMTPSecure  = $a['secure'];
+		$m->SMTPAutoTLS = 'tls' === $a['secure'];
+		$m->Timeout     = 20;
+		$m->CharSet     = 'UTF-8';
+		if ( ! empty( $s['force_from'] ) || 'camp' === self::$acct ) {
+			$m->setFrom( $a['from'], $a['name'], false );
 		}
-		$m->Sender = $from;
-		if ( $s['reply_to'] && ! $m->getReplyToAddresses() ) {
-			$m->addReplyTo( $s['reply_to'], self::from_name() );
+		$m->Sender = $a['from'];
+		if ( $a['reply_to'] && ! $m->getReplyToAddresses() ) {
+			$m->addReplyTo( $a['reply_to'], $a['name'] );
 		}
 		if ( 'campaign' === self::$ctx && self::$alt ) {
 			$m->AltBody = self::$alt;
@@ -287,7 +349,7 @@ class PG_Mail {
 				'to_email'   => self::to_list( $to ),
 				'subject'    => substr( wp_strip_all_tags( (string) $subject ), 0, 190 ),
 				'status'     => $status,
-				'via'        => self::smtp_ready() ? 'smtp' : 'php',
+				'via'        => self::account_ready( self::account( 'camp' === self::$acct ? 'camp' : 'main' ) ) ? 'smtp' : 'php',
 				'error'      => substr( (string) $error, 0, 500 ),
 			)
 		);
@@ -304,22 +366,26 @@ class PG_Mail {
 		self::write_log( isset( $data['to'] ) ? $data['to'] : '', isset( $data['subject'] ) ? $data['subject'] : '', 'failed', self::$last_error );
 	}
 
-	/** Send a test email. Returns [ok, message]. */
-	public static function send_test( $to ) {
+	/** Send a test email from the main mailbox or the campaign mailbox ($which = 'camp'). Returns [ok, message]. */
+	public static function send_test( $to, $which = 'main' ) {
 		if ( ! is_email( $to ) ) {
 			return array( false, __( 'Type a valid email address.', 'product-glide' ) );
 		}
+		$a                = self::account( $which );
 		self::$ctx        = 'test';
+		self::$acct       = 'camp' === $which ? 'camp' : 'main';
 		self::$last_error = '';
-		$brand            = self::from_name();
-		$html             = self::wrap( '<p>' . esc_html__( 'This is a test email from Product Glide. If it reached your inbox (not spam), sending works.', 'product-glide' ) . '</p><p>' . esc_html( sprintf( 'Sent %s (Dhaka time) via %s.', PG_Helpers::bd_time( time() ), self::smtp_ready() ? 'SMTP ' . self::get( 'host' ) : 'PHP mail' ) ) . '</p>', '', '' );
-		$ok               = wp_mail( $to, $brand . ' — test email', $html, array( 'Content-Type: text/html; charset=UTF-8' ) );
+		$via              = self::account_ready( $a ) ? 'SMTP ' . $a['host'] . ' as ' . $a['from'] : 'PHP mail';
+		$html             = self::wrap( '<p>' . esc_html__( 'This is a test email from Product Glide. If it reached your inbox (not spam), sending works.', 'product-glide' ) . '</p><p>' . esc_html( sprintf( 'Sent %s (Dhaka time) via %s.', PG_Helpers::bd_time( time() ), $via ) ) . '</p>', '', '' );
+		$ok               = wp_mail( $to, $a['name'] . ' — test email' . ( 'camp' === $which ? ' (campaign mailbox)' : '' ), $html, array( 'Content-Type: text/html; charset=UTF-8' ) );
 		self::$ctx        = '';
+		self::$acct       = 'main';
+		$key              = 'camp' === $which ? 'pg_mail_last_test_camp' : 'pg_mail_last_test';
 		if ( $ok ) {
-			update_option( 'pg_mail_last_test', array( 'time' => time(), 'ok' => 1, 'to' => $to, 'msg' => '' ), false );
+			update_option( $key, array( 'time' => time(), 'ok' => 1, 'to' => $to, 'msg' => '', 'from' => $a['from'] ), false );
 			return array( true, __( 'Sent. Check the inbox (and the spam folder) of that address.', 'product-glide' ) );
 		}
-		update_option( 'pg_mail_last_test', array( 'time' => time(), 'ok' => 0, 'to' => $to, 'msg' => self::$last_error ), false );
+		update_option( $key, array( 'time' => time(), 'ok' => 0, 'to' => $to, 'msg' => self::$last_error, 'from' => $a['from'] ), false );
 		return array( false, self::$last_error ? self::$last_error : __( 'Sending failed.', 'product-glide' ) );
 	}
 
@@ -676,7 +742,7 @@ class PG_Mail {
 	public static function start_campaign( $id ) {
 		global $wpdb;
 		$c = self::campaign( $id );
-		if ( ! $c || 'draft' !== $c->status || ! self::smtp_ready() ) {
+		if ( ! $c || 'draft' !== $c->status || ! self::camp_ready() ) {
 			return 0;
 		}
 		$st = 'subscribed' === $c->audience ? "'subscribed'" : "'customer','subscribed'";
@@ -718,7 +784,7 @@ class PG_Mail {
 
 	public static function run_cron() {
 		global $wpdb;
-		if ( ! self::smtp_ready() ) {
+		if ( ! self::camp_ready() ) {
 			return;
 		}
 		$ct  = PG_Install::table( 'mail_campaigns' );
@@ -1080,14 +1146,16 @@ class PG_Mail {
 		$unsub   = self::unsub_url( $r->token, $send_id );
 		$headers = array(
 			'Content-Type: text/html; charset=UTF-8',
-			'List-Unsubscribe: <' . add_query_arg( 'one', 1, $unsub ) . '>, <mailto:' . self::from_email() . '?subject=unsubscribe>',
+			'List-Unsubscribe: <' . add_query_arg( 'one', 1, $unsub ) . '>, <mailto:' . self::camp_from_email() . '?subject=unsubscribe>',
 			'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
 		);
 		self::$ctx        = $to_override ? 'test' : 'campaign';
+		self::$acct       = 'camp';
 		self::$alt        = self::plain( $c, $contact, $send_id );
 		self::$last_error = '';
 		$ok               = wp_mail( $to, html_entity_decode( self::merge( (string) $c->subject, $contact, $send_id, true ) ), $html, $headers );
 		self::$ctx        = '';
+		self::$acct       = 'main';
 		self::$alt        = '';
 		return array( (bool) $ok, $ok ? '' : ( self::$last_error ? self::$last_error : 'wp_mail returned false' ) );
 	}

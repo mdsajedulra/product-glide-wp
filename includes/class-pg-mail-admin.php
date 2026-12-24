@@ -151,7 +151,7 @@ class PG_Mail_Admin {
 
 	public static function ajax_test() {
 		PG_Helpers::guard_ajax( true );
-		list( $ok, $msg ) = PG_Mail::send_test( sanitize_email( PG_Helpers::post( 'to' ) ) );
+		list( $ok, $msg ) = PG_Mail::send_test( sanitize_email( PG_Helpers::post( 'to' ) ), 'camp' === PG_Helpers::post( 'which' ) ? 'camp' : 'main' );
 		$ok ? wp_send_json_success( array( 'message' => $msg ) ) : wp_send_json_error( array( 'message' => $msg ) );
 	}
 
@@ -231,6 +231,11 @@ class PG_Mail_Admin {
 		echo '<div class="pg-table-wrap"><table class="pg-table"><tbody>';
 		self::check_row( __( 'Sending through your mailbox (SMTP)', 'product-glide' ), $ready, $ready ? PG_Mail::from_email() . ' via ' . PG_Mail::get( 'host' ) : __( 'Off — the site uses the server\'s PHP mail, which often lands in spam.', 'product-glide' ) );
 		self::check_row( __( 'Last test email', 'product-glide' ), is_array( $test ) && ! empty( $test['ok'] ), is_array( $test ) ? PG_Helpers::bd_time( (int) $test['time'] ) . ' → ' . $test['to'] . ( $test['msg'] ? ' — ' . $test['msg'] : '' ) : __( 'Not sent yet', 'product-glide' ) );
+		if ( PG_Mail::get( 'camp_on' ) ) {
+			$ct = get_option( 'pg_mail_last_test_camp' );
+			self::check_row( __( 'Campaign mailbox', 'product-glide' ), PG_Mail::camp_ready(), PG_Mail::camp_ready() ? PG_Mail::camp_from_email() : __( 'Switched on but the address or password is missing — campaigns cannot start.', 'product-glide' ) );
+			self::check_row( __( 'Last campaign mailbox test', 'product-glide' ), is_array( $ct ) && ! empty( $ct['ok'] ), is_array( $ct ) ? PG_Helpers::bd_time( (int) $ct['time'] ) . ' → ' . $ct['to'] . ( $ct['msg'] ? ' — ' . $ct['msg'] : '' ) : __( 'Not sent yet', 'product-glide' ) );
+		}
 		self::check_row( 'SPF (' . $dns['domain'] . ')', '' !== $dns['spf'], $dns['spf'] ? $dns['spf'] : __( 'No SPF record', 'product-glide' ) );
 		self::check_row( 'DKIM', ! empty( $dns['dkim'] ), $dns['dkim'] ? implode( ', ', $dns['dkim'] ) : __( 'No DKIM key found for common selectors', 'product-glide' ) );
 		self::check_row( 'DMARC', '' !== $dns['dmarc'], $dns['dmarc'] ? $dns['dmarc'] : __( 'No DMARC record', 'product-glide' ) );
@@ -306,7 +311,7 @@ class PG_Mail_Admin {
 	private static function camp_tools( $c ) {
 		$preview = wp_nonce_url( add_query_arg( array( 'action' => 'pg_mail_preview', 'id' => $c->id ), admin_url( 'admin-post.php' ) ), 'pg_mail_preview' );
 		$n       = PG_Mail::audience_count( $c->audience );
-		$ready   = PG_Mail::smtp_ready();
+		$ready   = PG_Mail::camp_ready();
 		echo '<div class="pg-card"><div class="pg-card-head"><h2>' . esc_html__( 'Check and send', 'product-glide' ) . '</h2><a class="pg-btn pg-btn-sm" target="_blank" rel="noopener" href="' . esc_url( $preview ) . '">' . esc_html__( 'Open preview', 'product-glide' ) . ' ↗</a></div>';
 		echo '<div class="pg-field"><label>' . esc_html__( 'Send a test to', 'product-glide' ) . '</label><div class="pg-copyrow"><input type="email" id="pg-ct-to" value="' . esc_attr( wp_get_current_user()->user_email ) . '"><button type="button" class="pg-btn" data-camp-test="' . esc_attr( $c->id ) . '">' . esc_html__( 'Send test', 'product-glide' ) . '</button></div><span class="pg-muted" id="pg-ct-out"></span></div>';
 		if ( 'draft' === $c->status ) {
@@ -314,7 +319,7 @@ class PG_Mail_Admin {
 			$days = max( 1, (int) ceil( $n / max( 1, (int) $s['daily_cap'] ) ) );
 			echo '<p>' . esc_html( sprintf( /* translators: 1 people 2 batch 3 cap 4 days */ __( 'Start sending goes to %1$d people, %2$d every 5 minutes, at most %3$d a day (about %4$d day(s)).', 'product-glide' ), $n, $s['batch'], $s['daily_cap'], $days ) ) . '</p>';
 			if ( ! $ready ) {
-				echo '<p class="pg-alert pg-alert-warn">' . esc_html__( 'Turn on SMTP in Settings and send a test email first. Campaigns only go through your own mailbox.', 'product-glide' ) . '</p>';
+				echo '<p class="pg-alert pg-alert-warn">' . esc_html__( 'Set up the mailbox in Settings (campaign mailbox, or the main one) and send a test email first. Campaigns only go through your own mailbox.', 'product-glide' ) . '</p>';
 			}
 			self::action_btn( $c->id, 'start', __( 'Start sending', 'product-glide' ), 'pg-btn-primary', sprintf( 'Send this campaign to %d people now?', $n ), ! $ready || ! $n );
 			self::action_btn( $c->id, 'delete', __( 'Delete draft', 'product-glide' ), 'pg-btn-bad', 'Delete this draft?' );
@@ -497,6 +502,20 @@ class PG_Mail_Admin {
 
 		echo '<div class="pg-field"><label>' . esc_html__( 'Send a test email', 'product-glide' ) . '</label><div class="pg-copyrow"><input type="email" id="pg-mt-to" value="' . esc_attr( wp_get_current_user()->user_email ) . '"><button type="button" class="pg-btn" id="pg-mt-send">' . esc_html__( 'Send test', 'product-glide' ) . '</button></div><span class="pg-muted" id="pg-mt-out">' . esc_html__( 'Save the settings first, then send a test.', 'product-glide' ) . '</span></div>';
 
+		echo '<h3 class="pg-set-h">' . esc_html__( 'Campaign mailbox (optional)', 'product-glide' ) . '</h3>';
+		echo '<p class="pg-muted">' . esc_html__( 'Send campaigns from a second mailbox (for example hello@yourdomain), so order emails keep their own mailbox. Empty server = the same server as above. When this is off, campaigns use the main mailbox.', 'product-glide' ) . '</p>';
+		self::check( 'camp_on', __( 'Send campaigns from a separate mailbox', 'product-glide' ), $s );
+		echo '<div class="pg-grid pg-grid-2">';
+		self::text( 'camp_user', __( 'Campaign mailbox address (username)', 'product-glide' ), $s );
+		$hc = ! empty( $s['camp_pass'] );
+		echo '<div class="pg-field"><label for="pg-m-camp_pass">' . esc_html__( 'Campaign mailbox password', 'product-glide' ) . '</label><input type="password" autocomplete="new-password" id="pg-m-camp_pass" name="camp_pass" value="" placeholder="' . esc_attr( $hc ? '•••••••• ' . __( 'saved — leave blank to keep', 'product-glide' ) : '' ) . '">' . ( $hc ? '<label class="pg-check"><input type="checkbox" name="clear_camp_pass" value="1"> ' . esc_html__( 'Remove saved password', 'product-glide' ) . '</label>' : '' ) . '</div>';
+		self::text( 'camp_from_email', __( 'Campaign From address (empty = that mailbox)', 'product-glide' ), $s );
+		self::text( 'camp_from_name', __( 'Campaign From name (empty = the main From name)', 'product-glide' ), $s );
+		self::text( 'camp_reply_to', __( 'Campaign replies go to', 'product-glide' ), $s );
+		self::text( 'camp_host', __( 'Campaign SMTP server (empty = same as above)', 'product-glide' ), $s );
+		echo '</div>';
+		echo '<div class="pg-field"><label>' . esc_html__( 'Send a test from the campaign mailbox', 'product-glide' ) . '</label><div class="pg-copyrow"><input type="email" id="pg-mt2-to" value="' . esc_attr( wp_get_current_user()->user_email ) . '"><button type="button" class="pg-btn" id="pg-mt2-send">' . esc_html__( 'Send test', 'product-glide' ) . '</button></div><span class="pg-muted" id="pg-mt2-out">' . esc_html__( 'Save the settings first, then send a test.', 'product-glide' ) . '</span></div>';
+
 		echo '<h3 class="pg-set-h">' . esc_html__( 'Customer list', 'product-glide' ) . '</h3>';
 		echo '<div class="pg-field"><label>' . esc_html__( 'Take customers from orders with these statuses', 'product-glide' ) . '</label><div class="pg-checks">';
 		foreach ( wc_get_order_statuses() as $k => $l ) {
@@ -564,6 +583,10 @@ class PG_Mail_Admin {
 			var t = document.getElementById('pg-mt-send');
 			if (t) {
 				t.addEventListener('click', function () { run(t, 'pg_mail_test', { to: document.getElementById('pg-mt-to').value }, document.getElementById('pg-mt-out')); });
+			}
+			var t2 = document.getElementById('pg-mt2-send');
+			if (t2) {
+				t2.addEventListener('click', function () { run(t2, 'pg_mail_test', { to: document.getElementById('pg-mt2-to').value, which: 'camp' }, document.getElementById('pg-mt2-out')); });
 			}
 			document.querySelectorAll('[data-camp-test]').forEach(function (b) {
 				b.addEventListener('click', function () { run(b, 'pg_mail_camp_test', { id: b.getAttribute('data-camp-test'), to: document.getElementById('pg-ct-to').value }, document.getElementById('pg-ct-out')); });
