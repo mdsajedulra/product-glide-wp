@@ -81,6 +81,11 @@ class PG_Mail {
 			'optin_text'      => 'এখন থেকে আপনি আমাদের নিয়মিত মেইল পাবেন। যেকোনো সময় মেইলের নিচের লিংক থেকে বন্ধ করতে পারবেন।',
 			'wc_polish'       => 0,
 			'wc_footer'       => '',
+			'wc_design'       => 0,
+			'wc_lang'         => 'bn',
+			'wc_cta_text'     => '',
+			'wc_cta_button'   => '',
+			'wc_cta_url'      => '',
 			'secret'          => '',
 		);
 	}
@@ -424,6 +429,19 @@ class PG_Mail {
 			return __( 'This mailbox is not set up yet, so the server tried plain PHP mail, which this host does not allow. Save the mailbox password first.', 'product-glide' );
 		}
 		return $err;
+	}
+
+	/** Save only the Order emails tab (design switch, language, after-delivery box). */
+	public static function save_woo( array $in ) {
+		$o              = (array) get_option( self::OPT, array() );
+		$o['wc_design'] = empty( $in['wc_design'] ) ? 0 : 1;
+		$o['wc_lang']   = isset( $in['wc_lang'] ) && 'en' === $in['wc_lang'] ? 'en' : 'bn';
+		foreach ( array( 'wc_cta_text', 'wc_cta_button' ) as $k ) {
+			$o[ $k ] = isset( $in[ $k ] ) ? sanitize_text_field( $in[ $k ] ) : '';
+		}
+		$o['wc_cta_url'] = isset( $in['wc_cta_url'] ) ? esc_url_raw( trim( $in['wc_cta_url'] ) ) : '';
+		update_option( self::OPT, $o, false );
+		self::flush();
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -1127,11 +1145,11 @@ class PG_Mail {
 	}
 
 	/** The branded HTML frame around any message. */
-	public static function wrap( $inner, $preheader = '', $unsub_url = '' ) {
+	public static function wrap( $inner, $preheader = '', $unsub_url = '', $color = '' ) {
 		$brand  = self::from_name();
 		$logo   = self::logo();
 		$footer = (string) self::get( 'footer_line' );
-		$color  = get_option( 'woocommerce_email_base_color', '#1e3a8a' );
+		$color  = $color ? $color : get_option( 'woocommerce_email_base_color', '#1e3a8a' );
 		$font   = "'Noto Sans Bengali','Hind Siliguri','Segoe UI',Roboto,Arial,sans-serif";
 		ob_start();
 		?>

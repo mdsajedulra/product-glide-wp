@@ -10,7 +10,7 @@ class PG_Mail_Admin {
 
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ), 20 );
-		foreach ( array( 'save', 'import', 'campaign_save', 'campaign_action', 'contact', 'preview', 'export' ) as $a ) {
+		foreach ( array( 'save', 'import', 'campaign_save', 'campaign_action', 'contact', 'preview', 'export', 'woo_save', 'woo_preview' ) as $a ) {
 			add_action( 'admin_post_pg_mail_' . $a, array( __CLASS__, 'h_' . $a ) );
 		}
 		add_action( 'wp_ajax_pg_mail_test', array( __CLASS__, 'ajax_test' ) );
@@ -46,6 +46,39 @@ class PG_Mail_Admin {
 		PG_Mail::save( wp_unslash( $_POST ) ); // phpcs:ignore -- sanitized per field in save().
 		delete_transient( 'pg_mail_dns_' . md5( (string) substr( strrchr( PG_Mail::from_email(), '@' ), 1 ) ) );
 		self::back( 'settings', array( 'msg' => 'saved' ) );
+	}
+
+	public static function h_woo_save() {
+		self::guard( 'pg_mail_woo_save' );
+		$in = wp_unslash( $_POST ); // phpcs:ignore -- sanitized in save_woo() and below.
+		PG_Mail::save_woo( $in );
+		$on = isset( $in['on'] ) ? array_map( 'sanitize_key', (array) $in['on'] ) : array();
+		foreach ( array_keys( PG_Mail_Woo::catalogue() ) as $id ) {
+			$e = PG_Mail_Woo::email_by_id( $id );
+			if ( $e ) {
+				$e->update_option( 'enabled', in_array( $id, $on, true ) ? 'yes' : 'no' );
+			}
+		}
+		self::back( 'orders', array( 'msg' => 'saved' ) );
+	}
+
+	public static function h_woo_preview() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Not allowed', 'product-glide' ) );
+		}
+		check_admin_referer( 'pg_mail_woo_preview' );
+		$id    = isset( $_GET['id'] ) ? sanitize_key( $_GET['id'] ) : 'customer_processing_order';
+		$new   = ! empty( $_GET['new'] );
+		$oid   = isset( $_GET['order'] ) ? absint( $_GET['order'] ) : 0;
+		$order = $oid ? wc_get_order( $oid ) : null;
+		$p     = PG_Mail_Woo::preview( $id, $new, $order ? $order : null );
+		nocache_headers();
+		header( 'Content-Type: text/html; charset=UTF-8' );
+		$bar  = '<div style="font:14px/1.5 -apple-system,Segoe UI,Arial,sans-serif;background:#1c1c1a;color:#fff;padding:10px 14px;">';
+		$bar .= '<b>' . esc_html( $new ? __( 'New design', 'product-glide' ) : __( 'Current (WooCommerce)', 'product-glide' ) ) . '</b> &middot; ' . esc_html__( 'Subject', 'product-glide' ) . ': ' . esc_html( $p['subject'] );
+		$bar .= ' &middot; <a style="color:#fbd38d" href="' . esc_url( wp_nonce_url( add_query_arg( array( 'action' => 'pg_mail_woo_preview', 'id' => $id, 'new' => $new ? 0 : 1, 'order' => $oid ), admin_url( 'admin-post.php' ) ), 'pg_mail_woo_preview' ) ) . '">' . esc_html( $new ? __( 'See current', 'product-glide' ) : __( 'See new', 'product-glide' ) ) . '</a></div>';
+		echo $bar . $p['html']; // phpcs:ignore -- email HTML built by WooCommerce / Product Glide.
+		exit;
 	}
 
 	public static function h_import() {
@@ -171,6 +204,7 @@ class PG_Mail_Admin {
 			'overview'  => array( __( 'Overview', 'product-glide' ), 'chart-bar' ),
 			'campaigns' => array( __( 'Campaigns', 'product-glide' ), 'email-alt' ),
 			'contacts'  => array( __( 'Contacts', 'product-glide' ), 'groups' ),
+			'orders'    => array( __( 'Order emails', 'product-glide' ), 'cart' ),
 			'log'       => array( __( 'Sent log', 'product-glide' ), 'list-view' ),
 			'settings'  => array( __( 'Settings', 'product-glide' ), 'admin-generic' ),
 		);
@@ -548,6 +582,43 @@ class PG_Mail_Admin {
 		self::text( 'wc_footer', __( 'Order email footer (instead of "Built with WooCommerce")', 'product-glide' ), $s );
 		echo '<p class="pg-muted"><a href="' . esc_url( admin_url( 'admin.php?page=wc-settings&tab=email' ) ) . '">' . esc_html__( 'Subjects, headings and colours of each order email are in WooCommerce → Settings → Emails.', 'product-glide' ) . '</a></p>';
 		echo '<div class="pg-form-actions"><button class="pg-btn pg-btn-primary" type="submit">' . esc_html__( 'Save settings', 'product-glide' ) . '</button></div></form>';
+	}
+
+	private static function tab_orders() {
+		if ( ! function_exists( 'WC' ) ) {
+			echo '<div class="pg-card"><p>' . esc_html__( 'WooCommerce is not active.', 'product-glide' ) . '</p></div>';
+			return;
+		}
+		$s    = PG_Mail::all();
+		$prev = function ( $id, $new ) {
+			return wp_nonce_url( add_query_arg( array( 'action' => 'pg_mail_woo_preview', 'id' => $id, 'new' => $new ? 1 : 0 ), admin_url( 'admin-post.php' ) ), 'pg_mail_woo_preview' );
+		};
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		wp_nonce_field( 'pg_mail_woo_save' );
+		echo '<input type="hidden" name="action" value="pg_mail_woo_save">';
+		echo '<div class="pg-card"><div class="pg-card-head"><h2>' . esc_html__( 'Design of customer order emails', 'product-glide' ) . '</h2></div>';
+		echo '<p class="description">' . esc_html__( 'One light design with your logo, a colour per order status, short texts, the items with pictures and the delivery address. Off = WooCommerce\'s own emails. Your own subjects or headings typed in WooCommerce → Settings → Emails are kept.', 'product-glide' ) . '</p>';
+		self::check( 'wc_design', __( 'Use the Product Glide design for customer order emails', 'product-glide' ), $s );
+		echo '<div class="pg-field"><label for="pg-m-wc_lang">' . esc_html__( 'Email language', 'product-glide' ) . '</label><select id="pg-m-wc_lang" name="wc_lang"><option value="bn" ' . selected( $s['wc_lang'], 'bn', false ) . '>বাংলা</option><option value="en" ' . selected( $s['wc_lang'], 'en', false ) . '>English</option></select></div>';
+		self::text( 'wc_cta_text', __( 'After delivery: a short line (shown in the Completed email; leave empty for none)', 'product-glide' ), $s );
+		self::text( 'wc_cta_button', __( 'After delivery: button text', 'product-glide' ), $s );
+		self::text( 'wc_cta_url', __( 'After delivery: button link', 'product-glide' ), $s, 'url' );
+		echo '</div>';
+		echo '<div class="pg-card"><div class="pg-card-head"><h2>' . esc_html__( 'Which emails customers get', 'product-glide' ) . '</h2></div>';
+		echo '<table class="widefat striped"><thead><tr><th>' . esc_html__( 'Send', 'product-glide' ) . '</th><th>' . esc_html__( 'Email', 'product-glide' ) . '</th><th>' . esc_html__( 'Preview', 'product-glide' ) . '</th></tr></thead><tbody>';
+		foreach ( PG_Mail_Woo::catalogue() as $id => $row ) {
+			$e = PG_Mail_Woo::email_by_id( $id );
+			if ( ! $e ) {
+				continue;
+			}
+			echo '<tr><td><input type="checkbox" name="on[]" value="' . esc_attr( $id ) . '" ' . checked( $e->is_enabled(), true, false ) . '></td><td><b>' . esc_html( $row[1] ) . '</b></td><td><a target="_blank" href="' . esc_url( $prev( $id, true ) ) . '">' . esc_html__( 'New design', 'product-glide' ) . '</a>';
+			if ( 'pg_shipped' !== $id ) {
+				echo ' &middot; <a target="_blank" href="' . esc_url( $prev( $id, false ) ) . '">' . esc_html__( 'Current', 'product-glide' ) . '</a>';
+			}
+			echo '</td></tr>';
+		}
+		echo '</tbody></table><p class="description">' . esc_html__( 'Previews use a made-up order. Emails to you (new order, cancelled, failed) are not changed.', 'product-glide' ) . '</p></div>';
+		echo '<p><button class="pg-btn pg-btn-primary" type="submit">' . esc_html__( 'Save', 'product-glide' ) . '</button></p></form>';
 	}
 
 	private static function text( $k, $label, $s, $type = 'text' ) {
