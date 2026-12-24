@@ -803,11 +803,36 @@ class PG_Mail {
 		return ! empty( $info['logo'] ) ? $info['logo'] : '';
 	}
 
+	/** First name without common prefixes such as Md., Mohammad, Mst. */
+	public static function first_name( $name ) {
+		$parts = preg_split( '/\s+/u', trim( (string) $name ) );
+		$skip  = array( 'md', 'md.', 'mohammad', 'mohammed', 'muhammad', 'mohd', 'mst', 'mst.', 'mrs', 'mrs.', 'mr', 'mr.', 'ms', 'ms.', 'sk', 'sk.', 'dr', 'dr.', 'engr', 'engr.', 'মো.', 'মোঃ', 'মোহাম্মদ', 'মুহাম্মদ', 'মোসা.', 'মোছাঃ', 'মোসাম্মৎ' );
+		foreach ( (array) $parts as $i => $p ) {
+			if ( '' === $p ) {
+				continue;
+			}
+			if ( in_array( function_exists( 'mb_strtolower' ) ? mb_strtolower( $p ) : strtolower( $p ), $skip, true ) && isset( $parts[ $i + 1 ] ) ) {
+				continue;
+			}
+			return $p;
+		}
+		return '';
+	}
+
 	/** Replace merge tags in a campaign text. */
 	private static function merge( $text, $contact, $send_id ) {
 		$name  = trim( (string) ( $contact ? $contact->name : '' ) );
-		$first = $name ? preg_split( '/\s+/u', $name )[0] : '';
+		$first = self::first_name( $name );
 		$tok   = $contact ? $contact->token : 'preview';
+		// {first_name|fallback} and {name|fallback}.
+		$text = preg_replace_callback(
+			'/\{(first_name|name)\|([^}]*)\}/u',
+			function ( $m ) use ( $first, $name ) {
+				$v = 'first_name' === $m[1] ? $first : $name;
+				return esc_html( '' !== $v ? $v : $m[2] );
+			},
+			$text
+		);
 		return strtr(
 			$text,
 			array(
