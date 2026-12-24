@@ -476,6 +476,7 @@ class PG_Mail {
 			preheader varchar(190) NOT NULL DEFAULT '',
 			body longtext NULL,
 			audience varchar(20) NOT NULL DEFAULT 'customers',
+			style varchar(10) NOT NULL DEFAULT 'designed',
 			status varchar(20) NOT NULL DEFAULT 'draft',
 			last_error varchar(500) NOT NULL DEFAULT '',
 			created_at datetime NOT NULL,
@@ -753,6 +754,7 @@ class PG_Mail {
 			'preheader' => sanitize_text_field( isset( $in['preheader'] ) ? $in['preheader'] : '' ),
 			'body'      => wp_kses_post( isset( $in['body'] ) ? $in['body'] : '' ),
 			'audience'  => isset( $in['audience'] ) && isset( self::audiences()[ $in['audience'] ] ) ? $in['audience'] : 'customers',
+			'style'     => isset( $in['style'] ) && isset( self::styles()[ $in['style'] ] ) ? $in['style'] : 'designed',
 		);
 		if ( '' === $data['title'] ) {
 			$data['title'] = $data['subject'] ? $data['subject'] : 'Campaign';
@@ -1147,9 +1149,56 @@ class PG_Mail {
 		return ob_get_clean();
 	}
 
+	/** How a campaign looks: a designed card, or a plain personal letter (lands in Gmail's Primary tab more often). */
+	public static function styles() {
+		return array(
+			'designed' => __( 'Designed card (logo, book pictures, buttons)', 'product-glide' ),
+			'letter'   => __( 'Plain letter (looks like a personal email)', 'product-glide' ),
+		);
+	}
+
+	/** Plain-letter body: paragraphs and simple links only, no colours, pictures or boxes. */
+	private static function letter_blocks( $body ) {
+		$body   = preg_replace_callback(
+			'/\[\[([^\]|]+)\|([^\]\s]+)\]\]/u',
+			function ( $m ) {
+				return '<a href="' . esc_url( html_entity_decode( $m[2] ) ) . '">' . esc_html( trim( $m[1] ) ) . '</a>';
+			},
+			$body
+		);
+		$blocks = preg_split( "/\r?\n\s*\r?\n/", trim( str_replace( "\r", '', $body ) ) );
+		$out    = '';
+		foreach ( $blocks as $bl ) {
+			$bl = preg_replace( '/^(#\s+|&gt;\s?|>\s?)/m', '', trim( $bl ) );
+			if ( '' === $bl ) {
+				continue;
+			}
+			$out .= '<p style="margin:0 0 14px;">' . nl2br( make_clickable( $bl ) ) . '</p>';
+		}
+		return $out;
+	}
+
+	/** The plain frame for a letter-style campaign. */
+	private static function wrap_letter( $inner, $unsub_url = '' ) {
+		$html  = '<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>';
+		$html .= '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#222222;max-width:600px;">' . $inner . '</div>';
+		if ( $unsub_url ) {
+			$html .= '<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#888888;margin:28px 0 0;">' . esc_html( 'আর মেইল না চাইলে' ) . ' <a href="' . esc_url( $unsub_url ) . '" style="color:#888888;">' . esc_html( 'এখানে চাপুন' ) . '</a>।</p>';
+		}
+		return $html . '</body></html>';
+	}
+
 	/** Full HTML for one recipient (or a preview when $contact is null). */
 	public static function render_campaign( $c, $contact = null, $send_id = 0 ) {
 		$tok   = $contact ? $contact->token : 'preview';
+		if ( isset( $c->style ) && 'letter' === $c->style ) {
+			$inner = self::letter_blocks( self::merge( (string) $c->body, $contact, $send_id, true ) );
+			$inner = self::track_links( $inner, $send_id );
+			if ( $send_id && ! empty( self::all()['track'] ) ) {
+				$inner .= '<img src="' . esc_url( self::link( 'o', array( 's' => $send_id, 'k' => self::sig( 'o' . $send_id ) ) ) ) . '" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px;">';
+			}
+			return self::wrap_letter( $inner, self::unsub_url( $tok, $send_id ) );
+		}
 		$raw   = (string) $c->body;
 		$body  = self::buttons( self::merge( $raw, $contact, $send_id ) );
 		$inner = self::has_html( $raw ) ? $body : self::to_blocks( $body );

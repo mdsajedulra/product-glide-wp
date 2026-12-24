@@ -63,6 +63,7 @@ class PG_Mail_Admin {
 			'preheader' => isset( $_POST['preheader'] ) ? wp_unslash( $_POST['preheader'] ) : '', // phpcs:ignore
 			'body'      => isset( $_POST['body'] ) ? wp_unslash( $_POST['body'] ) : '', // phpcs:ignore
 			'audience'  => isset( $_POST['audience'] ) ? sanitize_key( $_POST['audience'] ) : 'customers',
+			'style'     => isset( $_POST['style'] ) ? sanitize_key( $_POST['style'] ) : 'designed',
 		);
 		$id = PG_Mail::save_campaign( $in, $id );
 		self::back( 'campaigns', array( 'edit' => $id, 'msg' => $id ? 'csaved' : 'locked' ) );
@@ -286,7 +287,7 @@ class PG_Mail_Admin {
 			self::camp_view( $c );
 			return;
 		}
-		$v = $c ? $c : (object) array( 'id' => 0, 'title' => '', 'subject' => '', 'preheader' => '', 'body' => '', 'audience' => 'customers' );
+		$v = $c ? $c : (object) array( 'id' => 0, 'title' => '', 'subject' => '', 'preheader' => '', 'body' => '', 'audience' => 'customers', 'style' => 'designed' );
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="pg-card pg-form">';
 		echo '<input type="hidden" name="action" value="pg_mail_campaign_save"><input type="hidden" name="id" value="' . esc_attr( $v->id ) . '">';
 		wp_nonce_field( 'pg_mail_campaign_save' );
@@ -296,6 +297,11 @@ class PG_Mail_Admin {
 		echo '<div class="pg-field"><label>' . esc_html__( 'Preview line (shown after the subject in the inbox)', 'product-glide' ) . '</label><input type="text" name="preheader" value="' . esc_attr( $v->preheader ) . '"></div>';
 		echo '<div class="pg-field"><label>' . esc_html__( 'Message', 'product-glide' ) . '</label><textarea name="body" rows="16" style="font-family:inherit">' . esc_textarea( $v->body ) . '</textarea>';
 		echo '<p class="pg-muted">' . esc_html__( 'Plain text with empty lines between paragraphs works. A block starting with "# " is a heading, one starting with "> " is a soft box. Tags: {first_name} {name} (with a fallback: {first_name|friend}) {books} (cards of the books this customer bought) {book_names} {brand} {site_url} {optin_url} (yes to regular mails) {unsubscribe_url}. A button: [[Button text|https://link]] or [[Yes, send me mails|{optin_url}]]. Links are counted when clicked. An unsubscribe link is added at the bottom automatically.', 'product-glide' ) . '</p></div>';
+		echo '<div class="pg-field"><label>' . esc_html__( 'Look', 'product-glide' ) . '</label><select name="style">';
+		foreach ( PG_Mail::styles() as $k => $l ) {
+			echo '<option value="' . esc_attr( $k ) . '" ' . selected( isset( $v->style ) ? $v->style : 'designed', $k, false ) . '>' . esc_html( $l ) . '</option>';
+		}
+		echo '</select><p class="description">' . esc_html__( 'Gmail often files designed mails under Promotions. A plain letter with a question to reply to reaches Primary more often (never guaranteed).', 'product-glide' ) . '</p></div>';
 		echo '<div class="pg-field"><label>' . esc_html__( 'Send to', 'product-glide' ) . '</label><select name="audience">';
 		foreach ( PG_Mail::audiences() as $k => $l ) {
 			echo '<option value="' . esc_attr( $k ) . '" ' . selected( $v->audience, $k, false ) . '>' . esc_html( $l . ' — ' . number_format_i18n( PG_Mail::audience_count( $k ) ) ) . '</option>';
