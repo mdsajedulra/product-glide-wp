@@ -53,3 +53,14 @@ Everything is off or empty until it is set. The schema parts add to Rank Math's 
 - Book schema on product pages, read from the two-column details table in the description (label = field), with custom-field fallbacks, language codes, format and categories to skip (sets).
 - Extra Organization details: other names, description, topics, country.
 - `/llms.txt` for AI assistants: title, summary, key facts (`{home}`, `{shop}`), live product list with book details and price, chosen pages, blog categories and latest posts.
+
+## Email (Product Glide → Email)
+
+Everything is off until it is set, so a new site changes nothing.
+
+- **Settings:** your own mailbox (SMTP) for every site email — order emails, password resets, campaigns. Presets for Titan, Hostinger, Gmail/Workspace, Zoho, Brevo. The password is stored encrypted and never shown. One From name/address on every mail (most mail servers refuse others), optional Reply-To, a test button.
+- **Overview:** delivery health (SMTP on, last test, SPF / DKIM / DMARC / MX read from public DNS), contact counts, site mails sent/failed in 30 days, campaign results.
+- **Contacts:** built from orders with the statuses you choose ("Update from orders"); new buyers are added on Completed. Addresses that look fake or mistyped are left out; unsubscribed people are never re-subscribed. Statuses: customer (one-off mails), subscribed (said yes to regular mails), unsubscribed, bounced. CSV export.
+- **Campaigns:** subject, preview line, message with tags `{first_name} {name} {brand} {site_url} {optin_url} {unsubscribe_url}` and buttons `[[Text|https://link]]`. Preview, test send, then Start sending: mails go out in small batches every 5 minutes up to a daily limit, with a plain-text part, an unsubscribe link and one-click List-Unsubscribe headers. Report: sent, opened, clicked, said yes, unsubscribed, failed. Three failures in a row pause the campaign.
+- **Sent log:** the last 100 site emails with result (kept 90 days).
+- Links in mails: `?pg_mail=o` (open), `c` (signed click redirect), `y` (yes to regular mails, confirm button), `u` (unsubscribe, confirm button; RFC 8058 one-click POST).

@@ -201,5 +201,7 @@ class PG_Install {
 			KEY unread (unread)
 			) {$c};"
 		);
+
+		PG_Mail::create_tables( $c );
 	}
 }

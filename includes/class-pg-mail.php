@@ -1,0 +1,1111 @@
+<?php
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Email: sends every site email through your own mailbox (SMTP), keeps a log,
+ * builds a customer list from orders and sends campaigns in small batches with
+ * open / click / opt-in / unsubscribe tracking.
+ *
+ * Settings live in their own option `pg_mail`. Everything is off until set, so a
+ * new site changes nothing.
+ */
+class PG_Mail {
+
+	const OPT      = 'pg_mail';
+	const CRON     = 'pg_mail_cron';
+	const LOG_DAYS = 90;
+
+	/** Context of the mail being sent right now (for the log). */
+	private static $ctx = '';
+	/** Plain-text part for the campaign mail being sent right now. */
+	private static $alt = '';
+	/** Last PHPMailer error text (for the test button). */
+	private static $last_error = '';
+	private static $cache = null;
+
+	public static function init() {
+		add_action( 'phpmailer_init', array( __CLASS__, 'phpmailer' ), 99 );
+		add_action( 'wp_mail_succeeded', array( __CLASS__, 'log_ok' ) );
+		add_action( 'wp_mail_failed', array( __CLASS__, 'log_fail' ) );
+		add_filter( 'woocommerce_mail_callback_params', array( __CLASS__, 'woo_ctx' ), 10, 2 );
+		add_filter( 'woocommerce_email_footer_text', array( __CLASS__, 'woo_footer' ), 99 );
+		add_filter( 'woocommerce_email_styles', array( __CLASS__, 'woo_styles' ), 99 );
+		add_filter( 'cron_schedules', array( __CLASS__, 'schedules' ) );
+		add_action( self::CRON, array( __CLASS__, 'run_cron' ) );
+		add_action( 'init', array( __CLASS__, 'endpoint' ), 1 );
+		add_action( 'woocommerce_order_status_completed', array( __CLASS__, 'on_completed' ), 20 );
+		if ( ! wp_next_scheduled( self::CRON ) ) {
+			wp_schedule_event( time() + 300, 'pg_five_minutes', self::CRON );
+		}
+	}
+
+	public static function schedules( $s ) {
+		$s['pg_five_minutes'] = array( 'interval' => 5 * MINUTE_IN_SECONDS, 'display' => 'Every 5 minutes (Product Glide)' );
+		return $s;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Settings                                                            */
+	/* ------------------------------------------------------------------ */
+
+	public static function defaults() {
+		return array(
+			'smtp_on'         => 0,
+			'host'            => '',
+			'port'            => 465,
+			'secure'          => 'ssl',
+			'user'            => '',
+			'pass'            => '',
+			'from_email'      => '',
+			'from_name'       => get_bloginfo( 'name' ),
+			'reply_to'        => '',
+			'force_from'      => 1,
+			'batch'           => 15,
+			'daily_cap'       => 150,
+			'track'           => 1,
+			'auto_add'        => 1,
+			'import_statuses' => array( 'completed' ),
+			'footer_line'     => '',
+			'unsub_title'     => 'আনসাবস্ক্রাইব',
+			'unsub_text'      => 'আপনি আর আমাদের কাছ থেকে এই ধরনের মেইল পাবেন না। অর্ডারের মেইল আগের মতোই পাবেন।',
+			'optin_title'     => 'ধন্যবাদ!',
+			'optin_text'      => 'এখন থেকে আপনি আমাদের নিয়মিত মেইল পাবেন। যেকোনো সময় মেইলের নিচের লিংক থেকে বন্ধ করতে পারবেন।',
+			'wc_polish'       => 0,
+			'wc_footer'       => '',
+			'secret'          => '',
+		);
+	}
+
+	public static function all() {
+		if ( null === self::$cache ) {
+			$o = (array) get_option( self::OPT, array() );
+			if ( empty( $o['secret'] ) ) {
+				$o['secret'] = wp_generate_password( 40, false, false );
+				update_option( self::OPT, $o, false );
+			}
+			self::$cache = wp_parse_args( $o, self::defaults() );
+		}
+		return self::$cache;
+	}
+
+	public static function get( $k ) {
+		$a = self::all();
+		return isset( $a[ $k ] ) ? $a[ $k ] : null;
+	}
+
+	public static function flush() {
+		self::$cache = null;
+	}
+
+	/** SMTP presets for the settings screen. */
+	public static function presets() {
+		return array(
+			'titan'     => array( 'label' => 'Titan Email (Hostinger)', 'host' => 'smtp.titan.email', 'port' => 465, 'secure' => 'ssl' ),
+			'hostinger' => array( 'label' => 'Hostinger Email', 'host' => 'smtp.hostinger.com', 'port' => 465, 'secure' => 'ssl' ),
+			'gmail'     => array( 'label' => 'Google Workspace / Gmail (app password)', 'host' => 'smtp.gmail.com', 'port' => 465, 'secure' => 'ssl' ),
+			'zoho'      => array( 'label' => 'Zoho Mail', 'host' => 'smtp.zoho.com', 'port' => 465, 'secure' => 'ssl' ),
+			'brevo'     => array( 'label' => 'Brevo', 'host' => 'smtp-relay.brevo.com', 'port' => 587, 'secure' => 'tls' ),
+		);
+	}
+
+	private static function key() {
+		return hash( 'sha256', wp_salt( 'auth' ) . 'pg_mail_pass', true );
+	}
+
+	public static function encrypt( $plain ) {
+		if ( '' === $plain ) {
+			return '';
+		}
+		if ( function_exists( 'openssl_encrypt' ) ) {
+			$iv  = random_bytes( 16 );
+			$enc = openssl_encrypt( $plain, 'aes-256-cbc', self::key(), OPENSSL_RAW_DATA, $iv );
+			if ( false !== $enc ) {
+				return 'e1:' . base64_encode( $iv . $enc ); // phpcs:ignore
+			}
+		}
+		return 'b64:' . base64_encode( $plain ); // phpcs:ignore
+	}
+
+	public static function decrypt( $stored ) {
+		$stored = (string) $stored;
+		if ( 0 === strpos( $stored, 'e1:' ) && function_exists( 'openssl_decrypt' ) ) {
+			$raw = base64_decode( substr( $stored, 3 ) ); // phpcs:ignore
+			if ( strlen( $raw ) > 16 ) {
+				$dec = openssl_decrypt( substr( $raw, 16 ), 'aes-256-cbc', self::key(), OPENSSL_RAW_DATA, substr( $raw, 0, 16 ) );
+				return false === $dec ? '' : $dec;
+			}
+			return '';
+		}
+		if ( 0 === strpos( $stored, 'b64:' ) ) {
+			return (string) base64_decode( substr( $stored, 4 ) ); // phpcs:ignore
+		}
+		return $stored;
+	}
+
+	/** True when SMTP is switched on and has everything it needs. */
+	public static function smtp_ready() {
+		$s = self::all();
+		return ! empty( $s['smtp_on'] ) && $s['host'] && $s['user'] && $s['pass'] && is_email( self::from_email() );
+	}
+
+	public static function from_email() {
+		$s = self::all();
+		return $s['from_email'] ? $s['from_email'] : ( is_email( $s['user'] ) ? $s['user'] : '' );
+	}
+
+	public static function from_name() {
+		$s = self::all();
+		return $s['from_name'] ? $s['from_name'] : get_bloginfo( 'name' );
+	}
+
+	public static function save( array $in ) {
+		$old = (array) get_option( self::OPT, array() );
+		$new = wp_parse_args( $old, self::defaults() );
+		foreach ( array( 'host', 'user', 'from_name', 'footer_line', 'unsub_title', 'optin_title', 'wc_footer' ) as $k ) {
+			if ( isset( $in[ $k ] ) ) {
+				$new[ $k ] = sanitize_text_field( $in[ $k ] );
+			}
+		}
+		foreach ( array( 'unsub_text', 'optin_text' ) as $k ) {
+			if ( isset( $in[ $k ] ) ) {
+				$new[ $k ] = sanitize_textarea_field( $in[ $k ] );
+			}
+		}
+		foreach ( array( 'from_email', 'reply_to' ) as $k ) {
+			if ( isset( $in[ $k ] ) ) {
+				$v         = sanitize_email( $in[ $k ] );
+				$new[ $k ] = is_email( $v ) ? $v : '';
+			}
+		}
+		if ( isset( $in['port'] ) ) {
+			$new['port'] = min( 65535, max( 1, absint( $in['port'] ) ) );
+		}
+		if ( isset( $in['secure'] ) ) {
+			$new['secure'] = in_array( $in['secure'], array( 'ssl', 'tls', '' ), true ) ? $in['secure'] : 'ssl';
+		}
+		if ( isset( $in['batch'] ) ) {
+			$new['batch'] = min( 100, max( 1, absint( $in['batch'] ) ) );
+		}
+		if ( isset( $in['daily_cap'] ) ) {
+			$new['daily_cap'] = min( 5000, max( 1, absint( $in['daily_cap'] ) ) );
+		}
+		foreach ( array( 'smtp_on', 'force_from', 'track', 'auto_add', 'wc_polish' ) as $k ) {
+			$new[ $k ] = empty( $in[ $k ] ) ? 0 : 1;
+		}
+		$ok_status = array_map(
+			function ( $k ) {
+				return substr( $k, 3 );
+			},
+			array_keys( wc_get_order_statuses() )
+		);
+		$new['import_statuses'] = isset( $in['import_statuses'] ) ? array_values( array_intersect( array_map( 'sanitize_key', (array) $in['import_statuses'] ), $ok_status ) ) : array();
+		if ( isset( $in['pass'] ) && '' !== trim( $in['pass'] ) ) {
+			$new['pass'] = self::encrypt( trim( $in['pass'] ) );
+		}
+		if ( ! empty( $in['clear_pass'] ) ) {
+			$new['pass'] = '';
+		}
+		update_option( self::OPT, $new, false );
+		self::flush();
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Sending through SMTP                                                */
+	/* ------------------------------------------------------------------ */
+
+	public static function phpmailer( $m ) {
+		if ( ! self::smtp_ready() ) {
+			return;
+		}
+		$s = self::all();
+		$m->isSMTP();
+		$m->Host       = $s['host'];
+		$m->Port       = (int) $s['port'];
+		$m->SMTPAuth   = true;
+		$m->Username   = $s['user'];
+		$m->Password   = self::decrypt( $s['pass'] );
+		$m->SMTPSecure = $s['secure'];
+		$m->SMTPAutoTLS = 'tls' === $s['secure'];
+		$m->Timeout    = 20;
+		$m->CharSet    = 'UTF-8';
+		$from          = self::from_email();
+		if ( ! empty( $s['force_from'] ) ) {
+			$m->setFrom( $from, self::from_name(), false );
+		}
+		$m->Sender = $from;
+		if ( $s['reply_to'] && ! $m->getReplyToAddresses() ) {
+			$m->addReplyTo( $s['reply_to'], self::from_name() );
+		}
+		if ( 'campaign' === self::$ctx && self::$alt ) {
+			$m->AltBody = self::$alt;
+		}
+	}
+
+	public static function woo_ctx( $params, $email ) {
+		self::$ctx = 'woo:' . ( is_object( $email ) && isset( $email->id ) ? $email->id : 'email' );
+		return $params;
+	}
+
+	public static function woo_footer( $text ) {
+		$s = self::all();
+		if ( ! empty( $s['wc_polish'] ) && '' !== trim( (string) $s['wc_footer'] ) ) {
+			return $s['wc_footer'];
+		}
+		return $text;
+	}
+
+	public static function woo_styles( $css ) {
+		if ( ! empty( self::all()['wc_polish'] ) ) {
+			$css .= "\nbody, table, td, p, h1, h2, h3, a, span, div { font-family: 'Noto Sans Bengali', 'Hind Siliguri', 'Segoe UI', Roboto, Arial, sans-serif !important; }\n#template_footer #credit p { line-height: 1.6; }\n";
+		}
+		return $css;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Log                                                                 */
+	/* ------------------------------------------------------------------ */
+
+	private static function to_list( $to ) {
+		$to = is_array( $to ) ? $to : explode( ',', (string) $to );
+		return substr( implode( ', ', array_map( 'trim', $to ) ), 0, 190 );
+	}
+
+	private static function write_log( $to, $subject, $status, $error = '' ) {
+		global $wpdb;
+		$ctx = self::$ctx ? self::$ctx : 'site';
+		if ( 0 === strpos( self::$ctx, 'woo:' ) ) {
+			self::$ctx = '';
+		}
+		if ( 'campaign' === $ctx ) {
+			return; // Campaign mails are counted in their own table.
+		}
+		$wpdb->insert(
+			PG_Install::table( 'mail_log' ),
+			array(
+				'created_at' => current_time( 'mysql', true ),
+				'context'    => substr( $ctx, 0, 60 ),
+				'to_email'   => self::to_list( $to ),
+				'subject'    => substr( wp_strip_all_tags( (string) $subject ), 0, 190 ),
+				'status'     => $status,
+				'via'        => self::smtp_ready() ? 'smtp' : 'php',
+				'error'      => substr( (string) $error, 0, 500 ),
+			)
+		);
+	}
+
+	public static function log_ok( $data ) {
+		self::$last_error = '';
+		self::write_log( isset( $data['to'] ) ? $data['to'] : '', isset( $data['subject'] ) ? $data['subject'] : '', 'sent' );
+	}
+
+	public static function log_fail( $err ) {
+		$data             = is_wp_error( $err ) ? (array) $err->get_error_data() : array();
+		self::$last_error = is_wp_error( $err ) ? $err->get_error_message() : 'Unknown error';
+		self::write_log( isset( $data['to'] ) ? $data['to'] : '', isset( $data['subject'] ) ? $data['subject'] : '', 'failed', self::$last_error );
+	}
+
+	/** Send a test email. Returns [ok, message]. */
+	public static function send_test( $to ) {
+		if ( ! is_email( $to ) ) {
+			return array( false, __( 'Type a valid email address.', 'product-glide' ) );
+		}
+		self::$ctx        = 'test';
+		self::$last_error = '';
+		$brand            = self::from_name();
+		$html             = self::wrap( '<p>' . esc_html__( 'This is a test email from Product Glide. If it reached your inbox (not spam), sending works.', 'product-glide' ) . '</p><p>' . esc_html( sprintf( 'Sent %s (Dhaka time) via %s.', PG_Helpers::bd_time( time() ), self::smtp_ready() ? 'SMTP ' . self::get( 'host' ) : 'PHP mail' ) ) . '</p>', '', '' );
+		$ok               = wp_mail( $to, $brand . ' — test email', $html, array( 'Content-Type: text/html; charset=UTF-8' ) );
+		self::$ctx        = '';
+		if ( $ok ) {
+			update_option( 'pg_mail_last_test', array( 'time' => time(), 'ok' => 1, 'to' => $to, 'msg' => '' ), false );
+			return array( true, __( 'Sent. Check the inbox (and the spam folder) of that address.', 'product-glide' ) );
+		}
+		update_option( 'pg_mail_last_test', array( 'time' => time(), 'ok' => 0, 'to' => $to, 'msg' => self::$last_error ), false );
+		return array( false, self::$last_error ? self::$last_error : __( 'Sending failed.', 'product-glide' ) );
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Database                                                            */
+	/* ------------------------------------------------------------------ */
+
+	public static function create_tables( $c ) {
+		$log   = PG_Install::table( 'mail_log' );
+		$cont  = PG_Install::table( 'mail_contacts' );
+		$camp  = PG_Install::table( 'mail_campaigns' );
+		$sends = PG_Install::table( 'mail_sends' );
+		dbDelta(
+			"CREATE TABLE {$log} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			created_at datetime NOT NULL,
+			context varchar(60) NOT NULL DEFAULT '',
+			to_email varchar(190) NOT NULL DEFAULT '',
+			subject varchar(190) NOT NULL DEFAULT '',
+			status varchar(10) NOT NULL DEFAULT '',
+			via varchar(10) NOT NULL DEFAULT '',
+			error varchar(500) NOT NULL DEFAULT '',
+			PRIMARY KEY  (id),
+			KEY created_at (created_at),
+			KEY status (status)
+			) {$c};"
+		);
+		dbDelta(
+			"CREATE TABLE {$cont} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			email varchar(190) NOT NULL,
+			name varchar(150) NOT NULL DEFAULT '',
+			phone varchar(20) NOT NULL DEFAULT '',
+			status varchar(20) NOT NULL DEFAULT 'customer',
+			source varchar(20) NOT NULL DEFAULT 'orders',
+			orders_count int(11) NOT NULL DEFAULT 0,
+			first_order datetime DEFAULT NULL,
+			last_order datetime DEFAULT NULL,
+			token varchar(40) NOT NULL DEFAULT '',
+			created_at datetime NOT NULL,
+			updated_at datetime NOT NULL,
+			subscribed_at datetime DEFAULT NULL,
+			unsubscribed_at datetime DEFAULT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY email (email),
+			KEY status (status),
+			KEY token (token)
+			) {$c};"
+		);
+		dbDelta(
+			"CREATE TABLE {$camp} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			title varchar(190) NOT NULL DEFAULT '',
+			subject varchar(190) NOT NULL DEFAULT '',
+			preheader varchar(190) NOT NULL DEFAULT '',
+			body longtext NULL,
+			audience varchar(20) NOT NULL DEFAULT 'customers',
+			status varchar(20) NOT NULL DEFAULT 'draft',
+			last_error varchar(500) NOT NULL DEFAULT '',
+			created_at datetime NOT NULL,
+			started_at datetime DEFAULT NULL,
+			finished_at datetime DEFAULT NULL,
+			PRIMARY KEY  (id),
+			KEY status (status)
+			) {$c};"
+		);
+		dbDelta(
+			"CREATE TABLE {$sends} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			campaign_id bigint(20) unsigned NOT NULL,
+			contact_id bigint(20) unsigned NOT NULL,
+			email varchar(190) NOT NULL DEFAULT '',
+			status varchar(10) NOT NULL DEFAULT 'queued',
+			sent_at datetime DEFAULT NULL,
+			opened_at datetime DEFAULT NULL,
+			opens int(11) NOT NULL DEFAULT 0,
+			clicked_at datetime DEFAULT NULL,
+			clicks int(11) NOT NULL DEFAULT 0,
+			error varchar(500) NOT NULL DEFAULT '',
+			PRIMARY KEY  (id),
+			UNIQUE KEY camp_contact (campaign_id,contact_id),
+			KEY status (status),
+			KEY sent_at (sent_at)
+			) {$c};"
+		);
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Contacts                                                            */
+	/* ------------------------------------------------------------------ */
+
+	public static function statuses() {
+		return array(
+			'customer'     => __( 'Customer (one-off mails only)', 'product-glide' ),
+			'subscribed'   => __( 'Subscribed (regular mails)', 'product-glide' ),
+			'unsubscribed' => __( 'Unsubscribed', 'product-glide' ),
+			'bounced'      => __( 'Bounced / bad address', 'product-glide' ),
+		);
+	}
+
+	/** Why an address should be skipped ('' = fine). */
+	public static function bad_reason( $email ) {
+		$email = strtolower( trim( (string) $email ) );
+		if ( ! is_email( $email ) ) {
+			return 'invalid';
+		}
+		list( $local, $domain ) = explode( '@', $email, 2 );
+		$typos = array( 'gamil.com', 'gmial.com', 'gmai.com', 'gmail.co', 'gmail.con', 'gmail.cm', 'gmaill.com', 'gnail.com', 'gmali.com', 'gmil.com', 'yahoo.con', 'yaho.com', 'yahooo.com', 'hotmial.com', 'hotmai.com', 'outlok.com' );
+		if ( in_array( $domain, $typos, true ) ) {
+			return 'typo';
+		}
+		$fake = array( 'example.com', 'example.org', 'test.com', 'email.com', 'mail.com', 'domain.com', 'mailinator.com', 'yopmail.com', 'tempmail.com', '10minutemail.com', 'guerrillamail.com' );
+		$own  = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$own  = preg_replace( '/^www\./', '', $own );
+		if ( in_array( $domain, $fake, true ) || $domain === $own ) {
+			return 'fake';
+		}
+		if ( preg_match( '/^(test|testing|asdf|abc|abcd|xyz|no-?reply|noemail|none|na|nai|demo|admin|user|customer|sample)\d*$/', $local ) ) {
+			return 'fake';
+		}
+		if ( preg_match( '/^0?1[3-9]\d{8}$/', $local ) && 'gmail.com' !== $domain && 'yahoo.com' !== $domain ) {
+			return 'fake';
+		}
+		return '';
+	}
+
+	private static function contacts_table() {
+		return PG_Install::table( 'mail_contacts' );
+	}
+
+	/** Add or update one contact from an order. Never changes an existing status. */
+	private static function upsert( $email, $name, $phone, $date, $count = 1, $is_full = false ) {
+		global $wpdb;
+		$t     = self::contacts_table();
+		$email = strtolower( trim( $email ) );
+		$now   = current_time( 'mysql', true );
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT id, orders_count, first_order, last_order FROM {$t} WHERE email = %s", $email ) ); // phpcs:ignore
+		if ( $row ) {
+			$upd = array( 'updated_at' => $now );
+			if ( $name ) {
+				$upd['name'] = substr( $name, 0, 150 );
+			}
+			if ( $phone ) {
+				$upd['phone'] = $phone;
+			}
+			if ( $is_full ) {
+				$upd['orders_count'] = (int) $count;
+			} elseif ( ! $row->last_order || $date > $row->last_order ) {
+				$upd['orders_count'] = (int) $row->orders_count + 1;
+			}
+			if ( $date && ( ! $row->first_order || $date < $row->first_order ) ) {
+				$upd['first_order'] = $date;
+			}
+			if ( $date && ( ! $row->last_order || $date > $row->last_order ) ) {
+				$upd['last_order'] = $date;
+			}
+			$wpdb->update( $t, $upd, array( 'id' => $row->id ) );
+			return 'updated';
+		}
+		$wpdb->insert(
+			$t,
+			array(
+				'email'        => $email,
+				'name'         => substr( (string) $name, 0, 150 ),
+				'phone'        => (string) $phone,
+				'status'       => 'customer',
+				'source'       => 'orders',
+				'orders_count' => max( 1, (int) $count ),
+				'first_order'  => $date ? $date : null,
+				'last_order'   => $date ? $date : null,
+				'token'        => wp_generate_password( 32, false, false ),
+				'created_at'   => $now,
+				'updated_at'   => $now,
+			)
+		);
+		return 'added';
+	}
+
+	/** Build / refresh the list from orders. Returns counts. */
+	public static function import_from_orders() {
+		global $wpdb;
+		$statuses = (array) self::get( 'import_statuses' );
+		$out      = array( 'orders' => 0, 'emails' => 0, 'added' => 0, 'updated' => 0, 'skipped' => array() );
+		if ( ! $statuses ) {
+			return $out;
+		}
+		$rows = array();
+		if ( PG_Helpers::hpos() ) {
+			$o    = $wpdb->prefix . 'wc_orders';
+			$a    = $wpdb->prefix . 'wc_order_addresses';
+			$in   = implode( ',', array_fill( 0, count( $statuses ), '%s' ) );
+			$args = array_map(
+				function ( $s ) {
+					return 'wc-' . $s;
+				},
+				$statuses
+			);
+			// phpcs:ignore WordPress.DB.PreparedSQL
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT LOWER(TRIM(o.billing_email)) email, COUNT(*) n, MIN(o.date_created_gmt) first_d, MAX(o.date_created_gmt) last_d, MAX(o.id) last_id FROM {$o} o WHERE o.type = 'shop_order' AND o.status IN ({$in}) AND o.billing_email <> '' GROUP BY LOWER(TRIM(o.billing_email))", $args ), ARRAY_A );
+			foreach ( $rows as &$r ) {
+				$ad          = $wpdb->get_row( $wpdb->prepare( "SELECT first_name, last_name, phone FROM {$a} WHERE order_id = %d AND address_type = 'billing'", $r['last_id'] ) ); // phpcs:ignore
+				$r['name']   = $ad ? trim( $ad->first_name . ' ' . $ad->last_name ) : '';
+				$r['phone']  = $ad ? PG_Helpers::bd_phone( $ad->phone ) : '';
+			}
+			unset( $r );
+			$out['orders'] = array_sum( wp_list_pluck( $rows, 'n' ) );
+		} else {
+			$page = 1;
+			$agg  = array();
+			do {
+				$orders = wc_get_orders( array( 'status' => $statuses, 'limit' => 200, 'paged' => $page, 'orderby' => 'date', 'order' => 'ASC', 'type' => 'shop_order' ) );
+				foreach ( $orders as $order ) {
+					$e = strtolower( trim( (string) $order->get_billing_email() ) );
+					++$out['orders'];
+					if ( '' === $e ) {
+						continue;
+					}
+					$d = $order->get_date_created() ? gmdate( 'Y-m-d H:i:s', $order->get_date_created()->getTimestamp() ) : null;
+					if ( ! isset( $agg[ $e ] ) ) {
+						$agg[ $e ] = array( 'email' => $e, 'n' => 0, 'first_d' => $d, 'last_d' => $d );
+					}
+					++$agg[ $e ]['n'];
+					$agg[ $e ]['last_d'] = $d;
+					$agg[ $e ]['name']   = trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() );
+					$agg[ $e ]['phone']  = PG_Helpers::bd_phone( $order->get_billing_phone() );
+				}
+				++$page;
+			} while ( count( $orders ) === 200 );
+			$rows = array_values( $agg );
+		}
+		foreach ( $rows as $r ) {
+			$why = self::bad_reason( $r['email'] );
+			if ( $why ) {
+				$out['skipped'][ $why ] = ( isset( $out['skipped'][ $why ] ) ? $out['skipped'][ $why ] : 0 ) + 1;
+				continue;
+			}
+			++$out['emails'];
+			$res = self::upsert( $r['email'], $r['name'], $r['phone'], $r['first_d'], (int) $r['n'], true );
+			$wpdb->query( $wpdb->prepare( 'UPDATE ' . self::contacts_table() . ' SET first_order = %s, last_order = %s WHERE email = %s', $r['first_d'], $r['last_d'], $r['email'] ) ); // phpcs:ignore
+			++$out[ $res ];
+		}
+		update_option( 'pg_mail_last_import', array( 'time' => time(), 'result' => $out ), false );
+		return $out;
+	}
+
+	/** New completed order: add the buyer to the list (as a customer, not subscribed). */
+	public static function on_completed( $order_id ) {
+		if ( empty( self::all()['auto_add'] ) || ! in_array( 'completed', (array) self::get( 'import_statuses' ), true ) ) {
+			return;
+		}
+		$order = wc_get_order( $order_id );
+		if ( ! $order ) {
+			return;
+		}
+		$e = strtolower( trim( (string) $order->get_billing_email() ) );
+		if ( '' === $e || self::bad_reason( $e ) ) {
+			return;
+		}
+		$d = $order->get_date_created() ? gmdate( 'Y-m-d H:i:s', $order->get_date_created()->getTimestamp() ) : current_time( 'mysql', true );
+		self::upsert( $e, trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() ), PG_Helpers::bd_phone( $order->get_billing_phone() ), $d );
+	}
+
+	public static function contact_counts() {
+		global $wpdb;
+		$out = array_fill_keys( array_keys( self::statuses() ), 0 );
+		foreach ( (array) $wpdb->get_results( 'SELECT status, COUNT(*) n FROM ' . self::contacts_table() . ' GROUP BY status' ) as $r ) { // phpcs:ignore
+			$out[ $r->status ] = (int) $r->n;
+		}
+		return $out;
+	}
+
+	public static function set_status( $contact_id, $status ) {
+		global $wpdb;
+		if ( ! isset( self::statuses()[ $status ] ) ) {
+			return false;
+		}
+		$now = current_time( 'mysql', true );
+		$upd = array( 'status' => $status, 'updated_at' => $now );
+		if ( 'subscribed' === $status ) {
+			$upd['subscribed_at'] = $now;
+		}
+		if ( 'unsubscribed' === $status ) {
+			$upd['unsubscribed_at'] = $now;
+		}
+		return false !== $wpdb->update( self::contacts_table(), $upd, array( 'id' => (int) $contact_id ) );
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Campaigns                                                           */
+	/* ------------------------------------------------------------------ */
+
+	public static function audiences() {
+		return array(
+			'customers'  => __( 'Everyone who can get mail (customers + subscribed)', 'product-glide' ),
+			'subscribed' => __( 'Only people who said yes to regular mails', 'product-glide' ),
+		);
+	}
+
+	public static function audience_count( $audience ) {
+		global $wpdb;
+		$st = 'subscribed' === $audience ? "'subscribed'" : "'customer','subscribed'";
+		return (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . self::contacts_table() . " WHERE status IN ({$st})" ); // phpcs:ignore
+	}
+
+	public static function campaign( $id ) {
+		global $wpdb;
+		return $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . PG_Install::table( 'mail_campaigns' ) . ' WHERE id = %d', $id ) ); // phpcs:ignore
+	}
+
+	public static function campaigns() {
+		global $wpdb;
+		return (array) $wpdb->get_results( 'SELECT * FROM ' . PG_Install::table( 'mail_campaigns' ) . ' ORDER BY id DESC LIMIT 100' ); // phpcs:ignore
+	}
+
+	public static function campaign_stats( $id ) {
+		global $wpdb;
+		$s     = PG_Install::table( 'mail_sends' );
+		$c     = self::contacts_table();
+		$camp  = self::campaign( $id );
+		$since = $camp && $camp->started_at ? $camp->started_at : '2000-01-01 00:00:00';
+		$r     = $wpdb->get_row( $wpdb->prepare( "SELECT COUNT(*) total, SUM(status='queued') queued, SUM(status='sent') sent, SUM(status='failed') failed, SUM(status='skipped') skipped, SUM(opened_at IS NOT NULL) opened, SUM(clicked_at IS NOT NULL) clicked FROM {$s} WHERE campaign_id = %d", $id ), ARRAY_A ); // phpcs:ignore
+		$cs    = $wpdb->get_row( $wpdb->prepare( "SELECT SUM(c.status='subscribed' AND c.subscribed_at >= %s) optin, SUM(c.status='unsubscribed' AND c.unsubscribed_at >= %s) unsub FROM {$s} s JOIN {$c} c ON c.id = s.contact_id WHERE s.campaign_id = %d AND s.status = 'sent'", $since, $since, $id ), ARRAY_A ); // phpcs:ignore
+		return array_map( 'intval', array_merge( (array) $r, (array) $cs ) );
+	}
+
+	public static function save_campaign( array $in, $id = 0 ) {
+		global $wpdb;
+		$t    = PG_Install::table( 'mail_campaigns' );
+		$data = array(
+			'title'     => sanitize_text_field( isset( $in['title'] ) ? $in['title'] : '' ),
+			'subject'   => sanitize_text_field( isset( $in['subject'] ) ? $in['subject'] : '' ),
+			'preheader' => sanitize_text_field( isset( $in['preheader'] ) ? $in['preheader'] : '' ),
+			'body'      => wp_kses_post( isset( $in['body'] ) ? $in['body'] : '' ),
+			'audience'  => isset( $in['audience'] ) && isset( self::audiences()[ $in['audience'] ] ) ? $in['audience'] : 'customers',
+		);
+		if ( '' === $data['title'] ) {
+			$data['title'] = $data['subject'] ? $data['subject'] : 'Campaign';
+		}
+		if ( $id ) {
+			$c = self::campaign( $id );
+			if ( ! $c || 'draft' !== $c->status ) {
+				return 0;
+			}
+			$wpdb->update( $t, $data, array( 'id' => $id ) );
+			return $id;
+		}
+		$data['status']     = 'draft';
+		$data['created_at'] = current_time( 'mysql', true );
+		$wpdb->insert( $t, $data );
+		return (int) $wpdb->insert_id;
+	}
+
+	/** Queue the audience and start sending. Returns queued count. */
+	public static function start_campaign( $id ) {
+		global $wpdb;
+		$c = self::campaign( $id );
+		if ( ! $c || 'draft' !== $c->status || ! self::smtp_ready() ) {
+			return 0;
+		}
+		$st = 'subscribed' === $c->audience ? "'subscribed'" : "'customer','subscribed'";
+		$s  = PG_Install::table( 'mail_sends' );
+		$ct = self::contacts_table();
+		$wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$s} (campaign_id, contact_id, email, status) SELECT %d, id, email, 'queued' FROM {$ct} WHERE status IN ({$st}) ORDER BY last_order DESC", $id ) ); // phpcs:ignore
+		$n = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$s} WHERE campaign_id = %d", $id ) ); // phpcs:ignore
+		$wpdb->update( PG_Install::table( 'mail_campaigns' ), array( 'status' => 'sending', 'started_at' => current_time( 'mysql', true ), 'last_error' => '' ), array( 'id' => $id ) );
+		return $n;
+	}
+
+	public static function set_campaign_status( $id, $status ) {
+		global $wpdb;
+		$c = self::campaign( $id );
+		if ( ! $c ) {
+			return;
+		}
+		$ok = array( 'sending' => array( 'paused' ), 'paused' => array( 'sending' ) );
+		if ( isset( $ok[ $status ] ) && in_array( $c->status, $ok[ $status ], true ) ) {
+			$wpdb->update( PG_Install::table( 'mail_campaigns' ), array( 'status' => $status, 'last_error' => '' ), array( 'id' => $id ) );
+		}
+	}
+
+	public static function delete_campaign( $id ) {
+		global $wpdb;
+		$c = self::campaign( $id );
+		if ( $c && in_array( $c->status, array( 'draft', 'done', 'paused' ), true ) ) {
+			$wpdb->delete( PG_Install::table( 'mail_campaigns' ), array( 'id' => $id ) );
+			$wpdb->delete( PG_Install::table( 'mail_sends' ), array( 'campaign_id' => $id ) );
+		}
+	}
+
+	/** Campaign mails sent today (Dhaka day). */
+	public static function sent_today() {
+		global $wpdb;
+		list( $from, $to ) = PG_Helpers::bd_day_bounds_utc();
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . PG_Install::table( 'mail_sends' ) . " WHERE status IN ('sent','failed') AND sent_at >= %s AND sent_at < %s", $from, $to ) ); // phpcs:ignore
+	}
+
+	public static function run_cron() {
+		global $wpdb;
+		if ( ! self::smtp_ready() ) {
+			return;
+		}
+		$ct  = PG_Install::table( 'mail_campaigns' );
+		$cid = (int) $wpdb->get_var( "SELECT id FROM {$ct} WHERE status = 'sending' ORDER BY started_at ASC LIMIT 1" ); // phpcs:ignore
+		if ( ! $cid ) {
+			self::cleanup();
+			return;
+		}
+		if ( get_transient( 'pg_mail_running' ) ) {
+			return;
+		}
+		set_transient( 'pg_mail_running', 1, 4 * MINUTE_IN_SECONDS );
+		self::send_batch( $cid );
+		delete_transient( 'pg_mail_running' );
+	}
+
+	public static function send_batch( $cid, $limit = 0 ) {
+		global $wpdb;
+		$s     = self::all();
+		$left  = max( 0, (int) $s['daily_cap'] - self::sent_today() );
+		$limit = min( $limit ? $limit : (int) $s['batch'], $left );
+		if ( $limit < 1 ) {
+			return 0;
+		}
+		$c = self::campaign( $cid );
+		if ( ! $c || 'sending' !== $c->status ) {
+			return 0;
+		}
+		$st    = PG_Install::table( 'mail_sends' );
+		$ctt   = self::contacts_table();
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT s.id, s.contact_id, c.email, c.name, c.token, c.status cstatus FROM {$st} s JOIN {$ctt} c ON c.id = s.contact_id WHERE s.campaign_id = %d AND s.status = 'queued' ORDER BY s.id ASC LIMIT %d", $cid, $limit ) ); // phpcs:ignore
+		if ( ! $rows ) {
+			$wpdb->update( PG_Install::table( 'mail_campaigns' ), array( 'status' => 'done', 'finished_at' => current_time( 'mysql', true ) ), array( 'id' => $cid ) );
+			return 0;
+		}
+		$fails = 0;
+		$sent  = 0;
+		foreach ( $rows as $r ) {
+			$allowed = 'subscribed' === $c->audience ? array( 'subscribed' ) : array( 'customer', 'subscribed' );
+			if ( ! in_array( $r->cstatus, $allowed, true ) ) {
+				$wpdb->update( $st, array( 'status' => 'skipped', 'sent_at' => current_time( 'mysql', true ) ), array( 'id' => $r->id ) );
+				continue;
+			}
+			list( $ok, $err ) = self::send_one( $c, $r );
+			$wpdb->update( $st, array( 'status' => $ok ? 'sent' : 'failed', 'sent_at' => current_time( 'mysql', true ), 'error' => substr( (string) $err, 0, 500 ) ), array( 'id' => $r->id ) );
+			if ( $ok ) {
+				++$sent;
+				$fails = 0;
+			} else {
+				++$fails;
+				if ( $fails >= 3 ) {
+					$wpdb->update( PG_Install::table( 'mail_campaigns' ), array( 'status' => 'paused', 'last_error' => substr( 'Paused after 3 failures in a row: ' . $err, 0, 500 ) ), array( 'id' => $cid ) );
+					break;
+				}
+			}
+		}
+		return $sent;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Building one campaign mail                                          */
+	/* ------------------------------------------------------------------ */
+
+	private static function sig( $data ) {
+		return substr( hash_hmac( 'sha256', $data, (string) self::get( 'secret' ) ), 0, 20 );
+	}
+
+	public static function link( $type, $args ) {
+		return add_query_arg( array_merge( array( 'pg_mail' => $type ), $args ), home_url( '/' ) );
+	}
+
+	public static function unsub_url( $token, $send_id = 0 ) {
+		return self::link( 'u', array( 't' => $token, 's' => (int) $send_id ) );
+	}
+
+	public static function optin_url( $token, $send_id = 0 ) {
+		return self::link( 'y', array( 't' => $token, 's' => (int) $send_id ) );
+	}
+
+	private static function logo() {
+		$info = class_exists( 'PG_Invoice' ) ? PG_Invoice::site_info() : array();
+		return ! empty( $info['logo'] ) ? $info['logo'] : '';
+	}
+
+	/** Replace merge tags in a campaign text. */
+	private static function merge( $text, $contact, $send_id ) {
+		$name  = trim( (string) ( $contact ? $contact->name : '' ) );
+		$first = $name ? preg_split( '/\s+/u', $name )[0] : '';
+		$tok   = $contact ? $contact->token : 'preview';
+		return strtr(
+			$text,
+			array(
+				'{name}'            => esc_html( $name ),
+				'{first_name}'      => esc_html( $first ),
+				'{brand}'           => esc_html( self::from_name() ),
+				'{site_url}'        => esc_url( home_url( '/' ) ),
+				'{optin_url}'       => esc_url( self::optin_url( $tok, $send_id ) ),
+				'{unsubscribe_url}' => esc_url( self::unsub_url( $tok, $send_id ) ),
+			)
+		);
+	}
+
+	/** [[Button text|https://link]] becomes a coloured button. */
+	private static function buttons( $text ) {
+		$color = get_option( 'woocommerce_email_base_color', '#1e3a8a' );
+		return preg_replace_callback(
+			'/\[\[([^\]|]+)\|([^\]\s]+)\]\]/u',
+			function ( $m ) use ( $color ) {
+				return '<a href="' . esc_url( html_entity_decode( $m[2] ) ) . '" style="display:inline-block;background:' . esc_attr( $color ) . ';color:#ffffff;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">' . esc_html( trim( $m[1] ) ) . '</a>';
+			},
+			$text
+		);
+	}
+
+	/** Make plain text with line breaks into simple HTML paragraphs (HTML is kept as is). */
+	private static function to_html( $body ) {
+		if ( preg_match( '/<(p|div|table|br|h[1-6]|ul|ol)\b/i', $body ) ) {
+			return $body;
+		}
+		return wpautop( make_clickable( $body ) );
+	}
+
+	/** Rewrite links for click tracking. */
+	private static function track_links( $html, $send_id ) {
+		if ( ! $send_id || empty( self::all()['track'] ) ) {
+			return $html;
+		}
+		return preg_replace_callback(
+			'/href="(https?:\/\/[^"]+)"/i',
+			function ( $m ) use ( $send_id ) {
+				$url = html_entity_decode( $m[1] );
+				if ( false !== strpos( $url, 'pg_mail=' ) ) {
+					return $m[0]; // Opt-in / unsubscribe links are counted on their own.
+				}
+				$u = rtrim( strtr( base64_encode( $url ), '+/', '-_' ), '=' ); // phpcs:ignore
+				return 'href="' . esc_url( self::link( 'c', array( 's' => $send_id, 'u' => $u, 'k' => self::sig( 'c' . $send_id . $url ) ) ) ) . '"';
+			},
+			$html
+		);
+	}
+
+	/** The branded HTML frame around any message. */
+	public static function wrap( $inner, $preheader = '', $unsub_url = '' ) {
+		$brand  = self::from_name();
+		$logo   = self::logo();
+		$footer = (string) self::get( 'footer_line' );
+		$color  = get_option( 'woocommerce_email_base_color', '#1e3a8a' );
+		ob_start();
+		?>
+<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><?php echo esc_html( $brand ); ?></title></head>
+<body style="margin:0;padding:0;background:#f4f1ea;">
+<?php if ( $preheader ) : ?><div style="display:none;max-height:0;overflow:hidden;opacity:0;"><?php echo esc_html( $preheader ); ?></div><?php endif; ?>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f1ea;"><tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
+<tr><td style="padding:22px 28px 6px;text-align:center;border-top:4px solid <?php echo esc_attr( $color ); ?>;">
+<?php if ( $logo ) : ?><img src="<?php echo esc_url( $logo ); ?>" alt="<?php echo esc_attr( $brand ); ?>" style="max-height:56px;max-width:200px;border:0;"><?php else : ?><div style="font:700 20px Arial,sans-serif;color:#1c1c1a;"><?php echo esc_html( $brand ); ?></div><?php endif; ?>
+</td></tr>
+<tr><td style="padding:12px 28px 24px;font-family:'Noto Sans Bengali','Hind Siliguri',Arial,sans-serif;font-size:16px;line-height:1.75;color:#1c1c1a;">
+<?php echo $inner; // phpcs:ignore -- built from sanitized campaign content. ?>
+</td></tr>
+<tr><td style="padding:16px 28px 22px;border-top:1px solid #eee;font-family:'Noto Sans Bengali',Arial,sans-serif;font-size:12px;line-height:1.6;color:#777;text-align:center;">
+<?php echo esc_html( $footer ? $footer : $brand ); ?><br>
+<a href="<?php echo esc_url( home_url( '/' ) ); ?>" style="color:#777;"><?php echo esc_html( wp_parse_url( home_url(), PHP_URL_HOST ) ); ?></a>
+<?php if ( $unsub_url ) : ?><br><a href="<?php echo esc_url( $unsub_url ); ?>" style="color:#777;"><?php esc_html_e( 'Unsubscribe', 'product-glide' ); ?> / আনসাবস্ক্রাইব</a><?php endif; ?>
+</td></tr></table>
+</td></tr></table>
+</body></html>
+		<?php
+		return ob_get_clean();
+	}
+
+	/** Full HTML for one recipient (or a preview when $contact is null). */
+	public static function render_campaign( $c, $contact = null, $send_id = 0 ) {
+		$tok   = $contact ? $contact->token : 'preview';
+		$inner = self::to_html( self::buttons( self::merge( (string) $c->body, $contact, $send_id ) ) );
+		$inner = self::track_links( $inner, $send_id );
+		if ( $send_id && ! empty( self::all()['track'] ) ) {
+			$inner .= '<img src="' . esc_url( self::link( 'o', array( 's' => $send_id, 'k' => self::sig( 'o' . $send_id ) ) ) ) . '" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px;">';
+		}
+		return self::wrap( $inner, self::merge( (string) $c->preheader, $contact, $send_id ), self::unsub_url( $tok, $send_id ) );
+	}
+
+	private static function plain( $c, $contact, $send_id ) {
+		$text = self::merge( (string) $c->body, $contact, $send_id );
+		$text = preg_replace( '/\[\[([^\]|]+)\|([^\]\s]+)\]\]/u', '$1: $2', $text );
+		$text = preg_replace( '/<a\s[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/is', '$2 ($1)', $text );
+		$text = html_entity_decode( wp_strip_all_tags( str_replace( array( '<br>', '<br/>', '<br />', '</p>' ), "\n", $text ) ) );
+		return trim( $text ) . "\n\n--\n" . self::from_name() . ' · ' . home_url( '/' ) . "\n" . __( 'Unsubscribe', 'product-glide' ) . ': ' . self::unsub_url( $contact->token, $send_id );
+	}
+
+	/** Send one campaign mail. Returns [ok, error]. */
+	public static function send_one( $c, $r, $to_override = '' ) {
+		$contact = (object) array( 'name' => $r->name, 'token' => $r->token );
+		$send_id = $to_override ? 0 : (int) $r->id;
+		$to      = $to_override ? $to_override : $r->email;
+		$html    = self::render_campaign( $c, $contact, $send_id );
+		$unsub   = self::unsub_url( $r->token, $send_id );
+		$headers = array(
+			'Content-Type: text/html; charset=UTF-8',
+			'List-Unsubscribe: <' . add_query_arg( 'one', 1, $unsub ) . '>, <mailto:' . self::from_email() . '?subject=unsubscribe>',
+			'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+		);
+		self::$ctx        = $to_override ? 'test' : 'campaign';
+		self::$alt        = self::plain( $c, $contact, $send_id );
+		self::$last_error = '';
+		$ok               = wp_mail( $to, self::merge( (string) $c->subject, $contact, $send_id ), $html, $headers );
+		self::$ctx        = '';
+		self::$alt        = '';
+		return array( (bool) $ok, $ok ? '' : ( self::$last_error ? self::$last_error : 'wp_mail returned false' ) );
+	}
+
+	/** Send a campaign test to one address (does not count in stats). */
+	public static function test_campaign( $id, $to ) {
+		$c = self::campaign( $id );
+		if ( ! $c || ! is_email( $to ) ) {
+			return array( false, __( 'Pick a campaign and type a valid email.', 'product-glide' ) );
+		}
+		$fake = (object) array( 'id' => 0, 'name' => wp_get_current_user()->display_name, 'token' => 'preview' );
+		return self::send_one( $c, $fake, $to );
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Public links: open pixel, click, opt-in, unsubscribe                */
+	/* ------------------------------------------------------------------ */
+
+	public static function endpoint() {
+		if ( empty( $_GET['pg_mail'] ) ) { // phpcs:ignore
+			return;
+		}
+		global $wpdb;
+		do_action( 'litespeed_control_set_nocache', 'product glide mail link' );
+		if ( ! headers_sent() ) {
+			header( 'X-LiteSpeed-Cache-Control: no-cache' );
+			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+		}
+		$type = sanitize_key( wp_unslash( $_GET['pg_mail'] ) ); // phpcs:ignore
+		$sid  = isset( $_GET['s'] ) ? absint( $_GET['s'] ) : 0; // phpcs:ignore
+		$st   = PG_Install::table( 'mail_sends' );
+		$now  = current_time( 'mysql', true );
+
+		if ( 'o' === $type ) {
+			$k = isset( $_GET['k'] ) ? sanitize_text_field( wp_unslash( $_GET['k'] ) ) : ''; // phpcs:ignore
+			if ( $sid && hash_equals( self::sig( 'o' . $sid ), $k ) ) {
+				$wpdb->query( $wpdb->prepare( "UPDATE {$st} SET opens = opens + 1, opened_at = IFNULL(opened_at, %s) WHERE id = %d", $now, $sid ) ); // phpcs:ignore
+			}
+			nocache_headers();
+			header( 'Content-Type: image/gif' );
+			echo base64_decode( 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' ); // phpcs:ignore
+			exit;
+		}
+
+		if ( 'c' === $type ) {
+			$u   = isset( $_GET['u'] ) ? sanitize_text_field( wp_unslash( $_GET['u'] ) ) : ''; // phpcs:ignore
+			$url = (string) base64_decode( strtr( $u, '-_', '+/' ) ); // phpcs:ignore
+			$k   = isset( $_GET['k'] ) ? sanitize_text_field( wp_unslash( $_GET['k'] ) ) : ''; // phpcs:ignore
+			if ( ! $sid || ! preg_match( '#^https?://#i', $url ) || ! hash_equals( self::sig( 'c' . $sid . $url ), $k ) ) {
+				wp_safe_redirect( home_url( '/' ) );
+				exit;
+			}
+			$wpdb->query( $wpdb->prepare( "UPDATE {$st} SET clicks = clicks + 1, clicked_at = IFNULL(clicked_at, %s), opened_at = IFNULL(opened_at, %s) WHERE id = %d", $now, $now, $sid ) ); // phpcs:ignore
+			wp_redirect( $url ); // phpcs:ignore -- signed link from our own mail.
+			exit;
+		}
+
+		if ( 'u' === $type || 'y' === $type ) {
+			$tok = isset( $_GET['t'] ) ? preg_replace( '/[^A-Za-z0-9]/', '', wp_unslash( $_GET['t'] ) ) : ''; // phpcs:ignore
+			$row = $tok && 'preview' !== $tok ? $wpdb->get_row( $wpdb->prepare( 'SELECT id, email, status FROM ' . self::contacts_table() . ' WHERE token = %s', $tok ) ) : null; // phpcs:ignore
+			$is_post = isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'];
+			if ( $sid && $row ) {
+				$wpdb->query( $wpdb->prepare( "UPDATE {$st} SET clicked_at = IFNULL(clicked_at, %s), opened_at = IFNULL(opened_at, %s) WHERE id = %d AND contact_id = %d", $now, $now, $sid, $row->id ) ); // phpcs:ignore
+			}
+			if ( 'preview' === $tok ) {
+				self::page( 'u' === $type ? self::get( 'unsub_title' ) : self::get( 'optin_title' ), __( 'This is a preview link. Real mails carry a personal link.', 'product-glide' ) );
+			}
+			if ( ! $row ) {
+				self::page( __( 'Link not valid', 'product-glide' ), __( 'This link is old or incomplete.', 'product-glide' ) );
+			}
+			if ( 'u' === $type ) {
+				if ( $is_post ) {
+					if ( 'unsubscribed' !== $row->status ) {
+						self::set_status( $row->id, 'unsubscribed' );
+					}
+					if ( ! empty( $_GET['one'] ) ) { // phpcs:ignore -- RFC 8058 one-click.
+						status_header( 200 );
+						exit;
+					}
+					self::page( self::get( 'unsub_title' ), self::get( 'unsub_text' ) );
+				}
+				self::page( self::get( 'unsub_title' ), sprintf( /* translators: email */ __( 'Stop mails to %s?', 'product-glide' ), $row->email ), __( 'Yes, unsubscribe', 'product-glide' ) . ' / হ্যাঁ, আনসাবস্ক্রাইব করুন' );
+			}
+			// Opt-in.
+			if ( $is_post ) {
+				if ( 'bounced' !== $row->status ) {
+					self::set_status( $row->id, 'subscribed' );
+				}
+				self::page( self::get( 'optin_title' ), self::get( 'optin_text' ) );
+			}
+			if ( 'subscribed' === $row->status ) {
+				self::page( self::get( 'optin_title' ), self::get( 'optin_text' ) );
+			}
+			self::page( self::from_name(), sprintf( /* translators: email */ __( 'Get regular mails at %s?', 'product-glide' ), $row->email ), 'হ্যাঁ, মেইল পেতে চাই' );
+		}
+	}
+
+	/** A small standalone page; with $button it shows a confirm form that posts to the same link. */
+	private static function page( $title, $text, $button = '' ) {
+		nocache_headers();
+		status_header( 200 );
+		header( 'Content-Type: text/html; charset=UTF-8' );
+		header( 'X-Robots-Tag: noindex' );
+		$logo  = self::logo();
+		$color = get_option( 'woocommerce_email_base_color', '#1e3a8a' );
+		echo '<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>' . esc_html( $title ) . '</title></head>';
+		echo '<body style="margin:0;background:#f4f1ea;font-family:\'Noto Sans Bengali\',\'Hind Siliguri\',Arial,sans-serif;color:#1c1c1a;"><div style="max-width:460px;margin:60px auto;background:#fff;border-radius:14px;padding:32px 28px;text-align:center;border-top:4px solid ' . esc_attr( $color ) . ';">';
+		if ( $logo ) {
+			echo '<img src="' . esc_url( $logo ) . '" alt="" style="max-height:56px;max-width:200px;margin-bottom:14px;">';
+		}
+		echo '<h1 style="font-size:22px;margin:0 0 10px;">' . esc_html( $title ) . '</h1><p style="font-size:16px;line-height:1.7;margin:0 0 18px;">' . nl2br( esc_html( $text ) ) . '</p>';
+		if ( $button ) {
+			echo '<form method="post"><button type="submit" style="background:' . esc_attr( $color ) . ';color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:16px;font-family:inherit;cursor:pointer;">' . esc_html( $button ) . '</button></form>';
+		}
+		echo '<p style="margin-top:22px;"><a href="' . esc_url( home_url( '/' ) ) . '" style="color:#555;">' . esc_html( wp_parse_url( home_url(), PHP_URL_HOST ) ) . '</a></p></div></body></html>';
+		exit;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Health check + housekeeping                                         */
+	/* ------------------------------------------------------------------ */
+
+	/** SPF / DKIM / DMARC for the sending domain, read from public DNS. */
+	public static function dns_check() {
+		$from = self::from_email();
+		$dom  = $from ? substr( strrchr( $from, '@' ), 1 ) : preg_replace( '/^www\./', '', (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$out  = array( 'domain' => $dom, 'mx' => array(), 'spf' => '', 'dkim' => array(), 'dmarc' => '' );
+		if ( ! function_exists( 'dns_get_record' ) || ! $dom ) {
+			return $out;
+		}
+		$cached = get_transient( 'pg_mail_dns_' . md5( $dom ) );
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+		foreach ( (array) @dns_get_record( $dom, DNS_MX ) as $r ) { // phpcs:ignore
+			if ( ! empty( $r['target'] ) ) {
+				$out['mx'][] = $r['target'];
+			}
+		}
+		foreach ( (array) @dns_get_record( $dom, DNS_TXT ) as $r ) { // phpcs:ignore
+			$t = isset( $r['txt'] ) ? $r['txt'] : '';
+			if ( 0 === stripos( $t, 'v=spf1' ) ) {
+				$out['spf'] = $t;
+			}
+		}
+		foreach ( array( 'titan1', 'hostingermail1', 'hostingermail2', 'default', 'google', 'zmail', 'mail', 's1', 'k1' ) as $sel ) {
+			foreach ( (array) @dns_get_record( $sel . '._domainkey.' . $dom, DNS_TXT ) as $r ) { // phpcs:ignore
+				if ( ! empty( $r['txt'] ) && false !== stripos( $r['txt'], 'p=' ) ) {
+					$out['dkim'][] = $sel;
+					break;
+				}
+			}
+		}
+		foreach ( (array) @dns_get_record( '_dmarc.' . $dom, DNS_TXT ) as $r ) { // phpcs:ignore
+			if ( ! empty( $r['txt'] ) && 0 === stripos( $r['txt'], 'v=DMARC1' ) ) {
+				$out['dmarc'] = $r['txt'];
+			}
+		}
+		set_transient( 'pg_mail_dns_' . md5( $dom ), $out, HOUR_IN_SECONDS );
+		return $out;
+	}
+
+	public static function log_counts( $days = 30 ) {
+		global $wpdb;
+		$since = gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS );
+		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT status, via, COUNT(*) n FROM ' . PG_Install::table( 'mail_log' ) . ' WHERE created_at >= %s GROUP BY status, via', $since ) ); // phpcs:ignore
+		$out   = array( 'sent' => 0, 'failed' => 0, 'smtp' => 0, 'php' => 0 );
+		foreach ( (array) $rows as $r ) {
+			$out[ $r->status ] = ( isset( $out[ $r->status ] ) ? $out[ $r->status ] : 0 ) + (int) $r->n;
+			$out[ $r->via ]    = ( isset( $out[ $r->via ] ) ? $out[ $r->via ] : 0 ) + (int) $r->n;
+		}
+		return $out;
+	}
+
+	public static function cleanup() {
+		global $wpdb;
+		if ( get_transient( 'pg_mail_cleaned' ) ) {
+			return;
+		}
+		set_transient( 'pg_mail_cleaned', 1, DAY_IN_SECONDS );
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . PG_Install::table( 'mail_log' ) . ' WHERE created_at < %s', gmdate( 'Y-m-d H:i:s', time() - self::LOG_DAYS * DAY_IN_SECONDS ) ) ); // phpcs:ignore
+	}
+}

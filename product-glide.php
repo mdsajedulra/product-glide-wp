@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name:       Product Glide - All-in-One WooCommerce Courier & Order Hub
- * Description:       Fast, mobile-friendly order dashboard with Steadfast and Carrybee courier, fraud check, invoice printing, package builder, WhatsApp Cloud API, profit tracking and screenshot order creator. Runs natively inside WordPress (no external REST round-trips for order work).
- * Version:           1.31.0
+ * Description:       Fast, mobile-friendly order dashboard with Steadfast and Carrybee courier, fraud check, invoice printing, package builder, WhatsApp Cloud API, email (SMTP + customer campaigns), profit tracking and screenshot order creator. Runs natively inside WordPress (no external REST round-trips for order work).
+ * Version:           1.32.0
  * Author:            Md Sajedul Islam
  * Text Domain:       product-glide
  * Requires PHP:      7.4
@@ -12,8 +12,8 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PG_VERSION', '1.31.0' );
-define( 'PG_DB_VERSION', '1.4.0' );
+define( 'PG_VERSION', '1.32.0' );
+define( 'PG_DB_VERSION', '1.5.0' );
 define( 'PG_FILE', __FILE__ );
 define( 'PG_DIR', plugin_dir_path( __FILE__ ) );
 define( 'PG_URL', plugin_dir_url( __FILE__ ) );
@@ -53,6 +53,8 @@ require_once PG_DIR . 'includes/class-pg-cart.php';
 require_once PG_DIR . 'includes/class-pg-product-page.php';
 require_once PG_DIR . 'includes/class-pg-store.php';
 require_once PG_DIR . 'includes/class-pg-seo.php';
+require_once PG_DIR . 'includes/class-pg-mail.php';
+require_once PG_DIR . 'includes/class-pg-mail-admin.php';
 require_once PG_DIR . 'includes/class-pg-admin.php';
 require_once PG_DIR . 'includes/class-pg-app.php';
 require_once PG_DIR . 'includes/class-pg-team.php';
@@ -67,6 +69,7 @@ register_deactivation_hook(
 		wp_clear_scheduled_hook( 'pg_sf_sync_cron' );
 		wp_clear_scheduled_hook( 'pg_sf_pickup_cron' );
 		wp_clear_scheduled_hook( 'pg_leads_cleanup' );
+		wp_clear_scheduled_hook( 'pg_mail_cron' );
 	}
 );
 
@@ -128,6 +131,8 @@ add_action(
 		PG_Product_Page::init();
 		PG_Store::init();
 		PG_SEO::init();
+		PG_Mail::init();
+		PG_Mail_Admin::init();
 		PG_Settings::init();
 		PG_Admin::init();
 		PG_Team::init();

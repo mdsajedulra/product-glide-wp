@@ -6,7 +6,7 @@ defined( 'ABSPATH' ) || exit;
  */
 class PG_Admin {
 
-	const PAGES = array( 'product-glide', 'pg-wa', 'pg-leads', 'pg-packages', 'pg-ocr', 'pg-profit', 'pg-steadfast', 'pg-team', 'pg-settings' );
+	const PAGES = array( 'product-glide', 'pg-wa', 'pg-leads', 'pg-packages', 'pg-ocr', 'pg-profit', 'pg-steadfast', 'pg-team', 'pg-settings', 'pg-mail' );
 
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
