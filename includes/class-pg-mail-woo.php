@@ -131,9 +131,9 @@ class PG_Mail_Woo {
 	public static function texts( $id, $email = null ) {
 		$partial = is_object( $email ) && ! empty( $email->partial_refund );
 		$bn      = array(
-			'customer_processing_order' => array( 'আপনার অর্ডার #{order_number} পেয়েছি', 'অর্ডারের জন্য ধন্যবাদ!', 'আপনার অর্ডারটি আমরা পেয়েছি। খুব শিগগিরই প্যাক করে কুরিয়ারে পাঠিয়ে দেব।', '', 1 ),
+			'customer_processing_order' => array( 'আপনার অর্ডার #{order_number} পেয়েছি', 'অর্ডারের জন্য ধন্যবাদ!', 'আপনার অর্ডারটি আমরা পেয়েছি। নিচে দেখুন আপনার অর্ডার এখন কোন ধাপে আছে।', '', 1 ),
 			'customer_on_hold_order'    => array( 'আপনার অর্ডার #{order_number} পেয়েছি', 'অর্ডার পেয়েছি', 'আপনার অর্ডারটি আমরা পেয়েছি। কনফার্ম করার পর খুব শিগগিরই পাঠিয়ে দেব।', '', 1 ),
-			'pg_shipped'                => array( 'আপনার অর্ডার #{order_number} কুরিয়ারে পাঠানো হয়েছে', 'আপনার পার্সেল রওনা হচ্ছে', 'আপনার অর্ডারটি কুরিয়ারে পাঠানো হয়েছে। ডেলিভারিম্যান কল করলে অনুগ্রহ করে ফোনটি রিসিভ করবেন।', '#1d4ed8', 2 ),
+			'pg_shipped'                => array( 'আপনার অর্ডার #{order_number} কুরিয়ারে পাঠানো হয়েছে', 'আপনার পার্সেল রওনা হচ্ছে', 'আপনার অর্ডারটি কুরিয়ারে দেওয়া হয়েছে। ডেলিভারিম্যান কল করলে অনুগ্রহ করে ফোনটি রিসিভ করবেন।', '#1d4ed8', 2 ),
 			'customer_completed_order'  => array( 'আপনার অর্ডার #{order_number} পৌঁছে গেছে', 'অর্ডার পৌঁছে গেছে', 'আপনার অর্ডারের ডেলিভারি সম্পন্ন হয়েছে। আমাদের ওপর ভরসা রাখার জন্য আন্তরিক ধন্যবাদ।', '#15803d', 3 ),
 			'customer_cancelled_order'  => array( 'আপনার অর্ডার #{order_number} বাতিল হয়েছে', 'অর্ডার বাতিল হয়েছে', 'আপনার অর্ডারটি বাতিল করা হয়েছে। ভুল করে হয়ে থাকলে বা আবার অর্ডার করতে চাইলে এই মেইলের রিপ্লাই দিন।', '#6b7280', 0 ),
 			'customer_refunded_order'   => array( 'আপনার অর্ডার #{order_number}-এর টাকা ফেরত দেওয়া হয়েছে', $partial ? 'কিছু টাকা ফেরত দেওয়া হয়েছে' : 'রিফান্ড সম্পন্ন হয়েছে', $partial ? 'আপনার অর্ডারের কিছু টাকা ফেরত দেওয়া হয়েছে। হিসাব নিচে দেওয়া হলো।' : 'আপনার অর্ডারের টাকা ফেরত দেওয়া হয়েছে। হিসাব নিচে দেওয়া হলো।', '#b45309', 0 ),
@@ -168,7 +168,10 @@ class PG_Mail_Woo {
 				'hi'       => 'Hi %s,',
 				'hi_anon'  => 'Hello,',
 				'order'    => 'Order #%s',
-				'steps'    => array( 'Order received', 'With courier', 'Delivered' ),
+				'steps'    => array( 'Order received', 'With the courier', 'Delivered' ),
+				'nums'     => array( '1', '2', '3' ),
+				'now_label' => 'Now:',
+				'now'      => array( 'We have your order and are packing it. We will tell you when it is with the courier.', 'Your parcel is with the courier. The delivery person will call you.', 'Your order has reached you.' ),
 				'items'    => 'Your order',
 				'subtotal' => 'Subtotal',
 				'shipping' => 'Delivery charge',
@@ -183,13 +186,18 @@ class PG_Mail_Woo {
 				'cod'      => 'Pay on delivery',
 				'track'    => 'Track your parcel',
 				'help'     => 'Questions? Just reply to this email.',
+				'help_wa'  => 'Questions? Message us on WhatsApp.',
+				'help_btn' => 'Message us on WhatsApp',
 			);
 		}
 		return array(
 			'hi'       => 'প্রিয় %s,',
 			'hi_anon'  => 'প্রিয় গ্রাহক,',
 			'order'    => 'অর্ডার #%s',
-			'steps'    => array( 'অর্ডার পেয়েছি', 'কুরিয়ারে', 'পৌঁছে গেছে' ),
+			'steps'    => array( 'অর্ডার পেয়েছি', 'কুরিয়ারে দেওয়া হয়েছে', 'আপনার হাতে পৌঁছেছে' ),
+			'nums'     => array( '১', '২', '৩' ),
+			'now_label' => 'এখন:',
+			'now'      => array( 'আমরা আপনার অর্ডার পেয়েছি এবং প্যাক করছি। কুরিয়ারে দেওয়ার পর আবার জানাব।', 'পার্সেল এখন কুরিয়ারের কাছে। ডেলিভারিম্যান কল করে আপনার কাছে পৌঁছে দেবেন।', 'অর্ডার আপনার হাতে পৌঁছে গেছে।' ),
 			'items'    => 'আপনার অর্ডার',
 			'subtotal' => 'সাবটোটাল',
 			'shipping' => 'ডেলিভারি চার্জ',
@@ -204,6 +212,8 @@ class PG_Mail_Woo {
 			'cod'      => 'ডেলিভারির সময় পরিশোধ করবেন',
 			'track'    => 'পার্সেল ট্র্যাক করুন',
 			'help'     => 'কোনো প্রশ্ন থাকলে এই মেইলের রিপ্লাই দিন।',
+			'help_wa'  => 'কোনো প্রশ্ন থাকলে হোয়াটসঅ্যাপে আমাদের লিখুন।',
+			'help_btn' => 'হোয়াটসঅ্যাপে কথা বলুন',
 		);
 	}
 
@@ -265,7 +275,7 @@ class PG_Mail_Woo {
 			$h .= '<div style="margin:0 0 22px;padding:14px 16px;background:' . esc_attr( self::tint( $accent, 0.92 ) ) . ';border-left:4px solid ' . esc_attr( $accent ) . ';border-radius:10px;font-size:15px;line-height:1.7;">' . wp_kses_post( wpautop( wptexturize( $v['customer_note'] ) ) ) . '</div>';
 		}
 		if ( $t['step'] ) {
-			$h .= self::steps( $t['step'], $accent, $l['steps'] );
+			$h .= self::steps( $t['step'], $accent, $l );
 		}
 		if ( 'pg_shipped' === $id ) {
 			$h .= self::courier_box( $order, $accent, $l );
@@ -278,17 +288,43 @@ class PG_Mail_Woo {
 		if ( ! empty( $v['additional_content'] ) ) {
 			$h .= '<div style="margin:0 0 14px;font-size:15px;">' . wp_kses_post( wpautop( wptexturize( $v['additional_content'] ) ) ) . '</div>';
 		}
-		$h .= '<p style="margin:18px 0 0;font-size:14px;color:#6b665c;">' . esc_html( $l['help'] ) . '</p>';
+		$h .= self::help( $l );
 		return PG_Mail::wrap( $h, $t['intro'], '', $accent );
 	}
 
-	private static function steps( $step, $accent, $names ) {
-		$cells = '';
+	/** Progress: numbered circles joined by lines, labels under them, and a line on what happens now. */
+	private static function steps( $step, $accent, $l ) {
+		$names = $l['steps'];
+		$nums  = $l['nums'];
+		$tint  = self::tint( $accent, 0.85 );
+		$row   = '';
 		foreach ( $names as $i => $name ) {
-			$on     = $i < $step;
-			$cells .= '<td width="33%" style="padding:0 3px;"><div style="padding:9px 4px;border-radius:10px;text-align:center;font-size:13px;line-height:1.3;font-weight:700;background:' . esc_attr( $on ? $accent : '#f3ece0' ) . ';color:' . ( $on ? '#ffffff' : '#9a9284' ) . ';">' . esc_html( $name ) . '</div></td>';
+			$n = $i + 1;
+			if ( $n < $step ) {
+				$c = '<div style="width:34px;height:34px;border-radius:50%;background:' . esc_attr( $accent ) . ';color:#ffffff;font-size:17px;font-weight:700;line-height:34px;text-align:center;">&#10003;</div>';
+			} elseif ( $n === $step ) {
+				$c = '<div style="width:34px;height:34px;border-radius:50%;background:' . esc_attr( $accent ) . ';color:#ffffff;font-size:16px;font-weight:700;line-height:34px;text-align:center;box-shadow:0 0 0 5px ' . esc_attr( $tint ) . ';">' . esc_html( $nums[ $i ] ) . '</div>';
+			} else {
+				$c = '<div style="width:30px;height:30px;border-radius:50%;background:#ffffff;border:2px solid #e3d9c6;color:#a49a88;font-size:15px;font-weight:700;line-height:30px;text-align:center;">' . esc_html( $nums[ $i ] ) . '</div>';
+			}
+			$row .= '<td width="40" align="center" valign="middle" style="padding:6px 0;">' . $c . '</td>';
+			if ( $n < count( $names ) ) {
+				$row .= '<td valign="middle" style="padding:0 6px;"><div style="height:4px;border-radius:4px;background:' . esc_attr( $n < $step ? $accent : '#ece3d3' ) . ';line-height:4px;font-size:0;">&nbsp;</div></td>';
+			}
 		}
-		return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 22px;"><tr>' . $cells . '</tr></table>';
+		$aligns = array( 'left', 'center', 'right' );
+		$labels = '';
+		foreach ( $names as $i => $name ) {
+			$on      = $i + 1 <= $step;
+			$labels .= '<td width="33%" valign="top" style="padding:8px 0 0;text-align:' . $aligns[ min( $i, 2 ) ] . ';font-size:13px;line-height:1.35;font-weight:' . ( $i + 1 === $step ? '700' : '400' ) . ';color:' . ( $on ? '#1c1c1a' : '#a49a88' ) . ';">' . esc_html( $name ) . '</td>';
+		}
+		$h  = '<div style="margin:0 0 22px;padding:16px 16px 14px;background:#fbf8f2;border-radius:14px;">';
+		$h .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>' . $row . '</tr></table>';
+		$h .= '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>' . $labels . '</tr></table>';
+		if ( ! empty( $l['now'][ $step - 1 ] ) ) {
+			$h .= '<div style="margin-top:12px;padding-top:12px;border-top:1px solid #ece3d3;font-size:14px;line-height:1.6;color:#2b2b28;"><b style="color:' . esc_attr( $accent ) . ';">' . esc_html( $l['now_label'] ) . '</b> ' . esc_html( $l['now'][ $step - 1 ] ) . '</div>';
+		}
+		return $h . '</div>';
 	}
 
 	private static function courier_box( WC_Order $order, $accent, $l ) {
@@ -332,9 +368,9 @@ class PG_Mail_Woo {
 				continue;
 			}
 			$product = $item->get_product();
-			$img     = $product && $product->get_image_id() ? wp_get_attachment_image_url( $product->get_image_id(), 'thumbnail' ) : '';
-			$thumb   = $img ? '<img src="' . esc_url( $img ) . '" width="52" height="52" alt="" style="display:block;width:52px;height:52px;border-radius:8px;object-fit:cover;border:0;">' : '<div style="width:52px;height:52px;border-radius:8px;background:#f3ece0;"></div>';
-			$rows   .= '<tr><td width="64" style="padding:8px 0;vertical-align:middle;">' . $thumb . '</td><td style="padding:8px 8px;vertical-align:middle;font-size:15px;line-height:1.45;color:#1c1c1a;"><b>' . esc_html( $item->get_name() ) . '</b><br><span style="font-size:13px;color:#8a8478;">&times; ' . esc_html( $item->get_quantity() ) . '</span></td><td style="padding:8px 0;vertical-align:middle;text-align:right;font-size:15px;white-space:nowrap;">' . wp_kses_post( $order->get_formatted_line_subtotal( $item ) ) . '</td></tr>';
+			$img     = $product && $product->get_image_id() ? wp_get_attachment_image_url( $product->get_image_id(), 'medium' ) : '';
+			$thumb   = $img ? '<img src="' . esc_url( $img ) . '" width="56" alt="" style="display:block;width:56px;max-width:56px;height:auto;border-radius:6px;border:0;">' : '<div style="width:56px;height:72px;border-radius:6px;background:#f3ece0;"></div>';
+			$rows   .= '<tr><td width="68" style="padding:10px 0;vertical-align:middle;">' . $thumb . '</td><td style="padding:8px 8px;vertical-align:middle;font-size:15px;line-height:1.45;color:#1c1c1a;"><b>' . esc_html( $item->get_name() ) . '</b><br><span style="font-size:13px;color:#8a8478;">&times; ' . esc_html( $item->get_quantity() ) . '</span></td><td style="padding:8px 0;vertical-align:middle;text-align:right;font-size:15px;white-space:nowrap;">' . wp_kses_post( $order->get_formatted_line_subtotal( $item ) ) . '</td></tr>';
 		}
 		$tot = '';
 		foreach ( $order->get_order_item_totals() as $key => $row ) {
@@ -382,6 +418,17 @@ class PG_Mail_Woo {
 			$h .= '<div style="margin-top:8px;"><b>' . esc_html( $l['note'] ) . ':</b> ' . esc_html( $note ) . '</div>';
 		}
 		return $h . '</div>';
+	}
+
+	/** Help line: a WhatsApp (or other) button when a help link is set, else "reply to this email". */
+	private static function help( $l ) {
+		$url = trim( (string) PG_Mail::get( 'wc_help_url' ) );
+		if ( '' === $url ) {
+			return '<p style="margin:18px 0 0;font-size:14px;color:#6b665c;">' . esc_html( $l['help'] ) . '</p>';
+		}
+		$h  = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0 0;border-top:1px solid #ece3d3;"><tr><td style="padding:16px 0 0;font-size:14px;line-height:1.6;color:#6b665c;">' . esc_html( $l['help_wa'] ) . '</td>';
+		$h .= '<td align="right" style="padding:16px 0 0 10px;white-space:nowrap;"><a href="' . esc_url( $url ) . '" style="display:inline-block;background:#1f9d55;color:#ffffff;padding:9px 16px;border-radius:999px;text-decoration:none;font-weight:700;font-size:14px;">' . esc_html( $l['help_btn'] ) . '</a></td></tr></table>';
+		return $h;
 	}
 
 	/** Optional link after delivery (for example a WhatsApp channel), set in the Order emails tab. */

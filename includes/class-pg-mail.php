@@ -86,6 +86,7 @@ class PG_Mail {
 			'wc_cta_text'     => '',
 			'wc_cta_button'   => '',
 			'wc_cta_url'      => '',
+			'wc_help_url'     => '',
 			'secret'          => '',
 		);
 	}
@@ -440,6 +441,7 @@ class PG_Mail {
 			$o[ $k ] = isset( $in[ $k ] ) ? sanitize_text_field( $in[ $k ] ) : '';
 		}
 		$o['wc_cta_url'] = isset( $in['wc_cta_url'] ) ? esc_url_raw( trim( $in['wc_cta_url'] ) ) : '';
+		$o['wc_help_url'] = isset( $in['wc_help_url'] ) ? esc_url_raw( trim( $in['wc_help_url'] ) ) : '';
 		update_option( self::OPT, $o, false );
 		self::flush();
 	}

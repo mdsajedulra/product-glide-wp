@@ -600,6 +600,7 @@ class PG_Mail_Admin {
 		echo '<p class="description">' . esc_html__( 'One light design with your logo, a colour per order status, short texts, the items with pictures and the delivery address. Off = WooCommerce\'s own emails. Your own subjects or headings typed in WooCommerce → Settings → Emails are kept.', 'product-glide' ) . '</p>';
 		self::check( 'wc_design', __( 'Use the Product Glide design for customer order emails', 'product-glide' ), $s );
 		echo '<div class="pg-field"><label for="pg-m-wc_lang">' . esc_html__( 'Email language', 'product-glide' ) . '</label><select id="pg-m-wc_lang" name="wc_lang"><option value="bn" ' . selected( $s['wc_lang'], 'bn', false ) . '>বাংলা</option><option value="en" ' . selected( $s['wc_lang'], 'en', false ) . '>English</option></select></div>';
+		self::text( 'wc_help_url', __( 'Help button link (for example your WhatsApp chat link, https://wa.me/8801XXXXXXXXX). Empty = "reply to this email".', 'product-glide' ), $s, 'url' );
 		self::text( 'wc_cta_text', __( 'After delivery: a short line (shown in the Completed email; leave empty for none)', 'product-glide' ), $s );
 		self::text( 'wc_cta_button', __( 'After delivery: button text', 'product-glide' ), $s );
 		self::text( 'wc_cta_url', __( 'After delivery: button link', 'product-glide' ), $s, 'url' );
