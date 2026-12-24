@@ -968,7 +968,7 @@ class PG_Mail {
 		$blocks = preg_split( "/\r?\n\s*\r?\n/", trim( str_replace( "\r", '', $body ) ) );
 		$out    = '';
 		foreach ( $blocks as $bl ) {
-			$bl = trim( $bl );
+			$bl = preg_replace( '/^&gt;\s?/m', '> ', trim( $bl ) ); // The editor stores ">" as "&gt;".
 			if ( '' === $bl ) {
 				continue;
 			}
@@ -1065,7 +1065,7 @@ class PG_Mail {
 		$text = self::merge( (string) $c->body, $contact, $send_id, true );
 		$text = preg_replace( '/\[\[([^\]|]+)\|([^\]\s]+)\]\]/u', '$1: $2', $text );
 		$text = preg_replace( '/^#\s+/m', '', $text );
-		$text = preg_replace( '/^>\s?/m', '', $text );
+		$text = preg_replace( '/^(>|&gt;)\s?/m', '', $text );
 		$text = preg_replace( '/<a\s[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/is', '$2 ($1)', $text );
 		$text = html_entity_decode( wp_strip_all_tags( str_replace( array( '<br>', '<br/>', '<br />', '</p>' ), "\n", $text ) ) );
 		return trim( $text ) . "\n\n--\n" . self::from_name() . ' · ' . home_url( '/' ) . "\n" . __( 'Unsubscribe', 'product-glide' ) . ': ' . self::unsub_url( $contact->token, $send_id );
