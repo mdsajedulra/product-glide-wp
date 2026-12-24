@@ -78,9 +78,8 @@ class PG_Mail_Admin {
 			case 'start':
 				$n   = PG_Mail::start_campaign( $id );
 				$msg = $n ? 'started' : 'notstarted';
-				if ( $n ) {
-					PG_Mail::send_batch( $id ); // First small batch right away.
-				}
+				// No sending inside this page load: a slow mail server could hang it. The
+				// background job (every 5 minutes) sends the batches.
 				break;
 			case 'pause':
 				PG_Mail::set_campaign_status( $id, 'paused' );

@@ -289,7 +289,11 @@ class PG_Mail {
 		$m->Password    = self::decrypt( $a['pass'] );
 		$m->SMTPSecure  = $a['secure'];
 		$m->SMTPAutoTLS = 'tls' === $a['secure'];
-		$m->Timeout     = 20;
+		$m->Timeout     = 15;
+		$smtp           = $m->getSMTPInstance();
+		if ( $smtp ) {
+			$smtp->Timelimit = 30; // Never wait on one server reply for more than 30 seconds.
+		}
 		$m->CharSet     = 'UTF-8';
 		if ( ! empty( $s['force_from'] ) || 'camp' === self::$acct ) {
 			$m->setFrom( $a['from'], $a['name'], false );
@@ -855,14 +859,22 @@ class PG_Mail {
 			$wpdb->update( PG_Install::table( 'mail_campaigns' ), array( 'status' => 'done', 'finished_at' => current_time( 'mysql', true ) ), array( 'id' => $cid ) );
 			return 0;
 		}
+		// A run that stopped mid-send leaves its row as 'sending': mark it failed, never retry
+		// it, so nobody gets the same mail twice.
+		$wpdb->query( $wpdb->prepare( "UPDATE {$st} SET status = 'failed', error = 'Stopped while sending (server too slow); not retried to avoid a double mail.' WHERE campaign_id = %d AND status = 'sending' AND sent_at < %s", $cid, gmdate( 'Y-m-d H:i:s', time() - 15 * MINUTE_IN_SECONDS ) ) ); // phpcs:ignore
 		$fails = 0;
 		$sent  = 0;
+		$t0    = time();
 		foreach ( $rows as $r ) {
+			if ( time() - $t0 > 60 ) {
+				break; // Keep each run short; the next run picks up the rest.
+			}
 			$allowed = 'subscribed' === $c->audience ? array( 'subscribed' ) : array( 'customer', 'subscribed' );
 			if ( ! in_array( $r->cstatus, $allowed, true ) ) {
 				$wpdb->update( $st, array( 'status' => 'skipped', 'sent_at' => current_time( 'mysql', true ) ), array( 'id' => $r->id ) );
 				continue;
 			}
+			$wpdb->update( $st, array( 'status' => 'sending', 'sent_at' => current_time( 'mysql', true ) ), array( 'id' => $r->id ) );
 			list( $ok, $err ) = self::send_one( $c, $r );
 			$wpdb->update( $st, array( 'status' => $ok ? 'sent' : 'failed', 'sent_at' => current_time( 'mysql', true ), 'error' => substr( (string) $err, 0, 500 ) ), array( 'id' => $r->id ) );
 			if ( $ok ) {
