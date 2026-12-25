@@ -73,6 +73,14 @@ class PG_App_API {
 		$r( 'order-products', 'GET', 'order_products' );
 		$r( 'geo', 'GET', 'geo' );
 
+		$r( 'wa/inbox', 'GET', 'wa_inbox' );
+		$r( 'wa/thread', 'GET', 'wa_thread' );
+		$r( 'wa/reply', 'POST', 'wa_reply' );
+		$r( 'wa/send', 'POST', 'wa_send' );
+		$r( 'wa/template', 'POST', 'wa_template' );
+		$r( 'wa/mark', 'POST', 'wa_mark' );
+		$r( 'wa/media/(?P<id>\d+)', 'GET', 'wa_media' );
+
 		$r( 'products', 'GET', 'products', 'shop' );
 		$r( 'products', 'POST', 'product_save', 'shop' );
 		$r( 'products/(?P<id>\d+)', 'GET', 'product', 'shop' );
@@ -306,6 +314,8 @@ class PG_App_API {
 			'quick_notes'     => array_values( PG_Orders::quick_notes() ),
 			'resched_reasons' => array_values( PG_Reschedule::reasons() ),
 			'geo'             => class_exists( 'PG_Address' ),
+			'whatsapp'        => class_exists( 'PG_WA_Inbox' ) && class_exists( 'PG_WhatsApp' ) && PG_WhatsApp::configured(),
+			'wa_unread'       => class_exists( 'PG_WA_Inbox' ) && class_exists( 'PG_WhatsApp' ) && PG_WhatsApp::configured() ? PG_WA_Inbox::unread_total() : 0,
 			'wa_confirm_text' => (string) PG_Settings::get( 'app_wa_confirm', self::WA_CONFIRM ),
 			'version'         => PG_VERSION,
 		);
@@ -696,6 +706,105 @@ class PG_App_API {
 			set_transient( $key, $d, DAY_IN_SECONDS );
 		}
 		return $d;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* WhatsApp inbox (Cloud API number)                                   */
+	/* ------------------------------------------------------------------ */
+
+	private static function wa_ready() {
+		if ( ! class_exists( 'PG_WA_Inbox' ) || ! PG_WhatsApp::configured() ) {
+			return new WP_Error( 'pg_app_wa', __( 'WhatsApp Cloud API is not set up on the website.', 'product-glide' ), array( 'status' => 400 ) );
+		}
+		return true;
+	}
+
+	private static function wa_err( $res ) {
+		return new WP_Error( 'pg_app_' . $res->get_error_code(), $res->get_error_message(), array( 'status' => 400, 'closed' => 'pg_wa_closed' === $res->get_error_code() ) );
+	}
+
+	public static function wa_inbox( WP_REST_Request $req ) {
+		$ok = self::wa_ready();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
+		return PG_WA_Inbox::inbox_data( (string) $req->get_param( 'q' ), (string) ( $req->get_param( 'filter' ) ? $req->get_param( 'filter' ) : 'all' ), (int) $req->get_param( 'offset' ) );
+	}
+
+	public static function wa_thread( WP_REST_Request $req ) {
+		$ok = self::wa_ready();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
+		$res = PG_WA_Inbox::thread_data( (string) $req->get_param( 'phone' ), (int) $req->get_param( 'after' ) );
+		return is_wp_error( $res ) ? self::wa_err( $res ) : $res;
+	}
+
+	public static function wa_reply( WP_REST_Request $req ) {
+		$ok = self::wa_ready();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
+		$res = PG_WA_Inbox::reply_text( (string) $req->get_param( 'phone' ), sanitize_textarea_field( (string) $req->get_param( 'text' ) ) );
+		return is_wp_error( $res ) ? self::wa_err( $res ) : $res;
+	}
+
+	/** Photo / file from the phone (multipart field "file"). */
+	public static function wa_send( WP_REST_Request $req ) {
+		$ok = self::wa_ready();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
+		$key   = PG_WA_Inbox::key( (string) $req->get_param( 'phone' ) );
+		$files = $req->get_file_params();
+		if ( '' === $key || empty( $files['file']['tmp_name'] ) || ! is_uploaded_file( $files['file']['tmp_name'] ) ) {
+			return new WP_Error( 'pg_app_wa_file', __( 'Choose a file first.', 'product-glide' ), array( 'status' => 400 ) );
+		}
+		if ( ! PG_WA_Inbox::window_left( $key ) ) {
+			return new WP_Error( 'pg_app_pg_wa_closed', __( 'The 24-hour reply window is closed (the customer has not messaged in the last 24 hours). WhatsApp only allows an approved template now.', 'product-glide' ), array( 'status' => 400, 'closed' => true ) );
+		}
+		$f    = $files['file'];
+		$name = sanitize_file_name( $f['name'] );
+		$type = wp_check_filetype_and_ext( $f['tmp_name'], $name );
+		$mime = $type['type'] ? $type['type'] : sanitize_mime_type( $f['type'] );
+		$cap  = trim( sanitize_textarea_field( (string) $req->get_param( 'caption' ) ) );
+		$res  = PG_WA_Inbox::send_media( $key, $f['tmp_name'], $mime, $name, $cap );
+		if ( is_wp_error( $res ) ) {
+			return self::wa_err( $res );
+		}
+		do_action( 'pg_wa_manual_reply', $key, '' !== $cap ? $cap : '[' . $name . ']' );
+		return array( 'ok' => 1 );
+	}
+
+	public static function wa_template( WP_REST_Request $req ) {
+		$ok = self::wa_ready();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
+		$res = PG_WA_Inbox::send_mapped_template( (string) $req->get_param( 'phone' ), (int) $req->get_param( 'map_id' ), (int) $req->get_param( 'order_id' ) );
+		return is_wp_error( $res ) ? self::wa_err( $res ) : $res;
+	}
+
+	public static function wa_mark( WP_REST_Request $req ) {
+		global $wpdb;
+		$ok = self::wa_ready();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
+		$key = PG_WA_Inbox::key( (string) $req->get_param( 'phone' ) );
+		$wpdb->update( PG_WA_Inbox::t_contact(), array( 'unread' => $req->get_param( 'unread' ) ? 1 : 0 ), array( 'phone' => $key ) ); // phpcs:ignore
+		delete_transient( 'pg_wa_unread' );
+		return array( 'unread' => PG_WA_Inbox::unread_total() );
+	}
+
+	/** The customer's photo / voice / file, streamed through the site. */
+	public static function wa_media( WP_REST_Request $req ) {
+		$ok = self::wa_ready();
+		if ( is_wp_error( $ok ) ) {
+			return $ok;
+		}
+		PG_WA_Inbox::stream_media( (int) $req['id'] );
+		exit;
 	}
 
 	/* ------------------------------------------------------------------ */

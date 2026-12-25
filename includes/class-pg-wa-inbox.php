@@ -558,10 +558,15 @@ class PG_WA_Inbox {
 
 	public static function ajax_inbox() {
 		PG_Helpers::guard_ajax();
+		wp_send_json_success( self::inbox_data( PG_Helpers::post( 'q', '' ), PG_Helpers::post( 'filter', 'all' ), PG_Helpers::post_int( 'offset' ) ) );
+	}
+
+	/** Chat list (web inbox and the mobile app). */
+	public static function inbox_data( $q = '', $filter = 'all', $offset = 0 ) {
 		global $wpdb;
 		$t      = self::t_contact();
-		$q      = trim( PG_Helpers::post( 'q', '' ) );
-		$filter = PG_Helpers::post( 'filter', 'all' );
+		$q      = trim( sanitize_text_field( (string) $q ) );
+		$filter = sanitize_key( (string) $filter );
 		$where  = array( '1=1' );
 		$args   = array();
 		if ( '' !== $q ) {
@@ -580,22 +585,20 @@ class PG_WA_Inbox {
 			$where[] = $wpdb->prepare( 'last_in_at >= %s', gmdate( 'Y-m-d H:i:s', time() - self::WINDOW ) );
 		}
 		$per    = 40;
-		$offset = max( 0, PG_Helpers::post_int( 'offset' ) );
+		$offset = max( 0, (int) $offset );
 		$sql    = "SELECT * FROM {$t} WHERE " . implode( ' AND ', $where ) . ' ORDER BY last_at DESC LIMIT ' . ( $per + 1 ) . ' OFFSET ' . $offset;
 		$rows   = (array) ( $args ? $wpdb->get_results( $wpdb->prepare( $sql, $args ) ) : $wpdb->get_results( $sql ) ); // phpcs:ignore
 		$more   = count( $rows ) > $per;
 		$rows   = array_slice( $rows, 0, $per );
 		$since  = gmdate( 'Y-m-d H:i:s', time() - self::WINDOW );
 		$counts = $wpdb->get_row( $wpdb->prepare( "SELECT COUNT(*) AS `all`, SUM(unread > 0) AS unread, SUM(last_in_at >= %s) AS `open`, SUM(has_wa = 0) AS nowa FROM {$t}", $since ), ARRAY_A ); // phpcs:ignore
-		wp_send_json_success(
-			array(
+		return array(
 				'more'      => $more,
 				'counts'    => array_map( 'intval', (array) $counts ),
 				'contacts'  => array_map( array( __CLASS__, 'contact_row' ), $rows ),
 				'unread'    => self::unread_total(),
 				'ready'     => PG_WhatsApp::configured(),
 				'hook'      => (bool) get_option( 'pg_wa_webhook_ok' ),
-			)
 		);
 	}
 
@@ -627,11 +630,20 @@ class PG_WA_Inbox {
 
 	public static function ajax_thread() {
 		PG_Helpers::guard_ajax();
+		$res = self::thread_data( PG_Helpers::post( 'phone' ), PG_Helpers::post_int( 'after' ) );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/** One conversation: messages (or only those after id $after), window, orders, profile. Marks it read. */
+	public static function thread_data( $phone, $after = 0 ) {
 		global $wpdb;
-		$key   = self::key( PG_Helpers::post( 'phone' ) );
-		$after = PG_Helpers::post_int( 'after' );
+		$key   = self::key( $phone );
+		$after = (int) $after;
 		if ( '' === $key ) {
-			wp_send_json_error( array( 'message' => 'No phone' ) );
+			return new WP_Error( 'pg_wa', 'No phone' );
 		}
 		$t = self::t_msg();
 		if ( $after ) {
@@ -692,8 +704,7 @@ class PG_WA_Inbox {
 		foreach ( PG_WhatsApp::mappings() as $m ) {
 			$maps[] = array( 'id' => (int) $m->id, 'name' => $m->template_name, 'trigger' => $m->trigger_status );
 		}
-		wp_send_json_success(
-			array(
+		return array(
 				'contact'  => $c ? self::contact_row( $c ) : array( 'phone' => $key, 'name' => '', 'has_wa' => null, 'open' => false ),
 				'messages' => array_map( array( __CLASS__, 'msg_row' ), (array) $rows ),
 				'states'   => $states,
@@ -703,7 +714,6 @@ class PG_WA_Inbox {
 				'quick'    => $quick,
 				'maps'     => $maps,
 				'unread'   => self::unread_total(),
-			)
 		);
 	}
 
@@ -711,18 +721,29 @@ class PG_WA_Inbox {
 		PG_Helpers::guard_ajax();
 		$key  = self::key( PG_Helpers::post( 'phone' ) );
 		$text = trim( PG_Helpers::post_textarea( 'text' ) );
+		$res  = self::reply_text( $key, $text );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message(), 'closed' => 'pg_wa_closed' === $res->get_error_code() ? 1 : 0 ) );
+		}
+		wp_send_json_success( array( 'ok' => 1 ) );
+	}
+
+	/** A team member's typed reply (24-hour window rule applies). */
+	public static function reply_text( $key, $text ) {
+		$key  = self::key( $key );
+		$text = trim( (string) $text );
 		if ( '' === $key || '' === $text ) {
-			wp_send_json_error( array( 'message' => __( 'Write a message first.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_wa_empty', __( 'Write a message first.', 'product-glide' ) );
 		}
 		if ( ! self::window_left( $key ) ) {
-			wp_send_json_error( array( 'message' => __( 'The 24-hour reply window is closed (the customer has not messaged in the last 24 hours). WhatsApp only allows an approved template now.', 'product-glide' ), 'closed' => 1 ) );
+			return new WP_Error( 'pg_wa_closed', __( 'The 24-hour reply window is closed (the customer has not messaged in the last 24 hours). WhatsApp only allows an approved template now.', 'product-glide' ) );
 		}
 		$res = self::send_text( $key, mb_substr( $text, 0, 4000 ) );
 		if ( is_wp_error( $res ) ) {
-			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+			return $res;
 		}
 		do_action( 'pg_wa_manual_reply', $key, $text );
-		wp_send_json_success( array( 'ok' => 1 ) );
+		return array( 'ok' => 1 );
 	}
 
 	public static function ajax_send_media() {
@@ -754,25 +775,31 @@ class PG_WA_Inbox {
 
 	public static function ajax_send_tpl() {
 		PG_Helpers::guard_ajax();
-		$key    = self::key( PG_Helpers::post( 'phone' ) );
-		$map_id = PG_Helpers::post_int( 'map_id' );
+		$res = self::send_mapped_template( PG_Helpers::post( 'phone' ), PG_Helpers::post_int( 'map_id' ), PG_Helpers::post_int( 'order_id' ) );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		wp_send_json_success( array( 'ok' => 1 ) );
+	}
+
+	/** Send one of the saved template mappings, filled from the customer's order. */
+	public static function send_mapped_template( $phone, $map_id, $order_id = 0 ) {
+		$key    = self::key( $phone );
+		$map_id = (int) $map_id;
 		$m      = null;
 		foreach ( PG_WhatsApp::mappings() as $row ) {
 			if ( (int) $row->id === $map_id ) {
 				$m = $row;
 			}
 		}
-		$oid   = PG_Helpers::post_int( 'order_id' );
+		$oid   = (int) $order_id;
 		$oid   = $oid ? $oid : self::latest_order( $key );
 		$order = $oid ? wc_get_order( $oid ) : null;
 		if ( ! $m || ! $order ) {
-			wp_send_json_error( array( 'message' => $m ? __( 'This customer has no order to fill the template from.', 'product-glide' ) : __( 'Choose a template.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_wa_tpl', $m ? __( 'This customer has no order to fill the template from.', 'product-glide' ) : __( 'Choose a template.', 'product-glide' ) );
 		}
 		$res = PG_WhatsApp::send_template( $order, $m->template_name, $m->language, $m->variables, (bool) $m->has_header_text, $key );
-		if ( is_wp_error( $res ) ) {
-			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
-		}
-		wp_send_json_success( array( 'ok' => 1 ) );
+		return is_wp_error( $res ) ? $res : array( 'ok' => 1 );
 	}
 
 	public static function quick_list() {
@@ -822,8 +849,13 @@ class PG_WA_Inbox {
 	/** Stream a customer's photo / voice / document through the site (Meta media URLs need the token). */
 	public static function ajax_media() {
 		PG_Helpers::guard_ajax();
+		self::stream_media( isset( $_GET['id'] ) ? absint( $_GET['id'] ) : 0 ); // phpcs:ignore
+	}
+
+	/** Stream one message's media (Meta media URLs need the token) and exit. */
+	public static function stream_media( $id ) {
 		global $wpdb;
-		$id  = isset( $_GET['id'] ) ? absint( $_GET['id'] ) : 0; // phpcs:ignore
+		$id  = absint( $id );
 		$row = $id ? $wpdb->get_row( $wpdb->prepare( 'SELECT media_id, mime, filename FROM ' . self::t_msg() . ' WHERE id = %d', $id ) ) : null; // phpcs:ignore
 		if ( ! $row || ! $row->media_id ) {
 			status_header( 404 );
