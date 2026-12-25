@@ -229,7 +229,7 @@ class PG_Suppliers {
 	}
 
 	/** Record books received. Stock on the website is not changed. */
-	public static function add_receipt( $supplier_id, $product_id, $qty, $unit_cost = '', $date = '', $note = '' ) {
+	public static function add_receipt( $supplier_id, $product_id, $qty, $unit_cost = '', $date = '', $note = '', $type = 'in' ) {
 		if ( ! self::get( $supplier_id ) ) {
 			return new WP_Error( 'pg_supplier', __( 'Supplier not found.', 'product-glide' ) );
 		}
@@ -247,6 +247,7 @@ class PG_Suppliers {
 		$id   = 'r' . strtolower( wp_generate_password( 10, false, false ) );
 		$row  = array(
 			'id'        => $id,
+			'type'      => 'return' === $type ? 'return' : 'in',
 			'supplier'  => $supplier_id,
 			'product'   => $product_id,
 			'name'      => get_the_title( $product_id ),
@@ -271,6 +272,156 @@ class PG_Suppliers {
 		unset( $all[ $id ] );
 		update_option( self::RCV, $all, false );
 		return true;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Running ledger                                                      */
+	/* ------------------------------------------------------------------ */
+
+	/** Copies sold per Bangladesh day and product since a date (delivered orders). date => pid => qty. */
+	private static function sold_daily( array $statuses, $since ) {
+		global $wpdb;
+		$st  = array_map(
+			function ( $x ) {
+				return 'wc-' . sanitize_key( $x );
+			},
+			$statuses
+		);
+		$in  = implode( ',', array_fill( 0, count( $st ), '%s' ) );
+		$off = (int) round( PG_Helpers::tz()->getOffset( new DateTime( 'now' ) ) / 60 );
+		list( $start ) = PG_Helpers::bd_day_bounds_utc( $since );
+		$oi  = $wpdb->prefix . 'woocommerce_order_items';
+		$oim = $wpdb->prefix . 'woocommerce_order_itemmeta';
+		if ( PG_Helpers::hpos() ) {
+			$ot   = $wpdb->prefix . 'wc_orders';
+			$join = "JOIN {$ot} o ON o.id = i.order_id AND o.type = 'shop_order' AND o.status IN ({$in})";
+			$col  = 'o.date_created_gmt';
+		} else {
+			$join = "JOIN {$wpdb->posts} o ON o.ID = i.order_id AND o.post_type = 'shop_order' AND o.post_status IN ({$in})";
+			$col  = 'o.post_date_gmt';
+		}
+		$sql  = "SELECT DATE( DATE_ADD( {$col}, INTERVAL {$off} MINUTE ) ) AS d,
+				IF( CAST(v.meta_value AS UNSIGNED) > 0, CAST(v.meta_value AS UNSIGNED), CAST(p.meta_value AS UNSIGNED) ) AS pid,
+				SUM( CAST(q.meta_value AS DECIMAL(12,2)) ) AS qty
+			FROM {$oi} i {$join}
+			JOIN {$oim} p ON p.order_item_id = i.order_item_id AND p.meta_key = '_product_id'
+			LEFT JOIN {$oim} v ON v.order_item_id = i.order_item_id AND v.meta_key = '_variation_id'
+			LEFT JOIN {$oim} q ON q.order_item_id = i.order_item_id AND q.meta_key = '_qty'
+			WHERE i.order_item_type = 'line_item' AND {$col} >= %s
+			GROUP BY d, pid";
+		$args = array_merge( $st, array( $start ) );
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A ); // phpcs:ignore WordPress.DB
+		$out  = array();
+		foreach ( (array) $rows as $r ) {
+			$out[ $r['d'] ][ (int) $r['pid'] ] = (int) round( (float) $r['qty'] );
+		}
+		return $out;
+	}
+
+	/**
+	 * One supplier's running account, oldest first, with the balance after each line:
+	 * opening, books in, returns, payments, and copies sold per day (money only when charged by sales).
+	 * Also stock per book: in − returned − sold.
+	 */
+	public static function ledger( $supplier_id ) {
+		$sup = self::get( $supplier_id );
+		if ( ! $sup ) {
+			return null;
+		}
+		$start = ! empty( $sup['start'] ) ? $sup['start'] : wp_date( 'Y-m-d', (int) $sup['created'], PG_Helpers::tz() );
+		$basis = isset( $sup['basis'] ) ? $sup['basis'] : 'received';
+		$lines = array();
+		$stock = array();
+		$book  = function ( $pid ) use ( &$stock ) {
+			if ( ! isset( $stock[ $pid ] ) ) {
+				$stock[ $pid ] = array( 'id' => $pid, 'name' => get_the_title( $pid ), 'in' => 0, 'returned' => 0, 'sold' => 0 );
+			}
+		};
+		foreach ( self::product_ids( $supplier_id ) as $pid ) {
+			$book( (int) $pid );
+		}
+		if ( ! empty( $sup['opening'] ) ) {
+			$lines[] = array( 'date' => $start, 'sort' => 0, 'type' => 'opening', 'text' => __( 'Opening balance', 'product-glide' ), 'qty' => 0, 'amount' => (float) $sup['opening'], 'id' => '' );
+		}
+		foreach ( self::receipts( $supplier_id ) as $r ) {
+			if ( $r['date'] < $start ) {
+				continue;
+			}
+			$ret = isset( $r['type'] ) && 'return' === $r['type'];
+			$book( (int) $r['product'] );
+			$stock[ (int) $r['product'] ][ $ret ? 'returned' : 'in' ] += (int) $r['qty'];
+			$lines[] = array(
+				'date'   => $r['date'],
+				'sort'   => 1,
+				'type'   => $ret ? 'return' : 'in',
+				'text'   => $r['name'],
+				'qty'    => (int) $r['qty'],
+				'price'  => (float) $r['unit_cost'],
+				'amount' => ( $ret ? -1 : 1 ) * (float) $r['total'],
+				'note'   => $r['note'],
+				'id'     => $r['id'],
+				'at'     => isset( $r['at'] ) ? (int) $r['at'] : 0,
+			);
+		}
+		foreach ( self::payments( $supplier_id ) as $p ) {
+			if ( $p['date'] < $start ) {
+				continue;
+			}
+			$lines[] = array( 'date' => $p['date'], 'sort' => 2, 'type' => 'payment', 'text' => __( 'Payment', 'product-glide' ), 'qty' => 0, 'amount' => -1 * (float) $p['amount'], 'note' => $p['note'], 'id' => $p['id'], 'at' => isset( $p['at'] ) ? (int) $p['at'] : 0 );
+		}
+		$cost = function ( $pid ) {
+			return class_exists( 'PG_Profit' ) ? (float) PG_Profit::get_cost( $pid ) : 0.0;
+		};
+		foreach ( self::sold_daily( self::statuses(), $start ) as $d => $per ) {
+			$qty = 0;
+			$amt = 0.0;
+			$names = array();
+			foreach ( $per as $pid => $q ) {
+				foreach ( self::split( $pid, $q, 0 ) as $part ) {
+					list( $cid, $cq ) = $part;
+					if ( self::of_product( $cid ) !== $supplier_id ) {
+						continue;
+					}
+					$book( $cid );
+					$stock[ $cid ]['sold'] += $cq;
+					$qty                   += $cq;
+					$amt                   += $cq * $cost( $cid );
+					$names[ $cid ]          = ( isset( $names[ $cid ] ) ? $names[ $cid ] : 0 ) + $cq;
+				}
+			}
+			if ( $qty ) {
+				$txt = array();
+				foreach ( $names as $cid => $q ) {
+					$txt[] = get_the_title( $cid ) . ' × ' . $q;
+				}
+				$lines[] = array( 'date' => $d, 'sort' => 3, 'type' => 'sold', 'text' => implode( ', ', $txt ), 'qty' => $qty, 'amount' => 'sold' === $basis ? $amt : 0.0, 'id' => '' );
+			}
+		}
+		usort(
+			$lines,
+			function ( $a, $b ) {
+				return array( $a['date'], $a['sort'], isset( $a['at'] ) ? $a['at'] : 0 ) <=> array( $b['date'], $b['sort'], isset( $b['at'] ) ? $b['at'] : 0 );
+			}
+		);
+		$bal = 0.0;
+		foreach ( $lines as &$l ) {
+			$bal          += $l['amount'];
+			$l['balance']  = round( $bal, 2 );
+			$l['amount']   = round( $l['amount'], 2 );
+		}
+		unset( $l );
+		foreach ( $stock as &$b ) {
+			$b['left'] = $b['in'] - $b['returned'] - $b['sold'];
+		}
+		unset( $b );
+		return array(
+			'supplier' => $sup,
+			'start'    => $start,
+			'basis'    => $basis,
+			'due'      => round( $bal, 2 ),
+			'lines'    => array_reverse( $lines ),
+			'stock'    => array_values( $stock ),
+		);
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -452,14 +603,15 @@ class PG_Suppliers {
 			if ( ! $k ) {
 				continue;
 			}
-			$sup = self::get( $k );
+			$sup  = self::get( $k );
+			$sign = isset( $rc['type'] ) && 'return' === $rc['type'] ? -1 : 1;
 			if ( ! $sup || empty( $sup['start'] ) || $rc['date'] >= $sup['start'] ) {
-				$rows[ $k ]['recv_all']     += (float) $rc['total'];
-				$rows[ $k ]['recv_qty_all'] += (int) $rc['qty'];
+				$rows[ $k ]['recv_all']     += $sign * (float) $rc['total'];
+				$rows[ $k ]['recv_qty_all'] += $sign * (int) $rc['qty'];
 			}
 			if ( $rc['date'] >= $from && $rc['date'] <= $to ) {
-				$rows[ $k ]['recv']     += (float) $rc['total'];
-				$rows[ $k ]['recv_qty'] += (int) $rc['qty'];
+				$rows[ $k ]['recv']     += $sign * (float) $rc['total'];
+				$rows[ $k ]['recv_qty'] += $sign * (int) $rc['qty'];
 			}
 		}
 
@@ -544,7 +696,7 @@ class PG_Suppliers {
 		$in = wp_unslash( $_POST ); // phpcs:ignore
 		$do = isset( $in['do'] ) ? sanitize_key( $in['do'] ) : '';
 		$keep = array();
-		foreach ( array( 'from', 'to' ) as $k ) {
+		foreach ( array( 'from', 'to', 'open' ) as $k ) {
 			if ( ! empty( $in[ $k ] ) ) {
 				$keep[ $k ] = sanitize_text_field( $in[ $k ] );
 			}
@@ -573,9 +725,19 @@ class PG_Suppliers {
 			$r = self::add_payment( sanitize_key( $in['id'] ), isset( $in['amount'] ) ? $in['amount'] : 0, isset( $in['date'] ) ? $in['date'] : '', isset( $in['note'] ) ? $in['note'] : '' );
 			self::back( array_merge( $keep, array( 'msg' => is_wp_error( $r ) ? 'amount' : 'paid' ) ) );
 		}
+		if ( 'entry' === $do && ! empty( $in['id'] ) ) {
+			$kind = isset( $in['kind'] ) ? sanitize_key( $in['kind'] ) : 'in';
+			$keep['open'] = sanitize_key( $in['id'] );
+			if ( 'payment' === $kind ) {
+				$r = self::add_payment( sanitize_key( $in['id'] ), isset( $in['amount'] ) ? $in['amount'] : 0, isset( $in['date'] ) ? $in['date'] : '', isset( $in['note'] ) ? $in['note'] : '' );
+				self::back( array_merge( $keep, array( 'msg' => is_wp_error( $r ) ? 'amount' : 'paid' ) ) );
+			}
+			$r = self::add_receipt( sanitize_key( $in['id'] ), isset( $in['product'] ) ? $in['product'] : 0, isset( $in['qty'] ) ? $in['qty'] : 0, isset( $in['unit_cost'] ) ? $in['unit_cost'] : '', isset( $in['date'] ) ? $in['date'] : '', isset( $in['note'] ) ? $in['note'] : '', 'return' === $kind ? 'return' : 'in' );
+			self::back( array_merge( $keep, array( 'msg' => is_wp_error( $r ) ? 'rcvbad' : ( 'return' === $kind ? 'ret' : 'rcv' ) ) ) );
+		}
 		if ( 'receive' === $do && ! empty( $in['id'] ) ) {
-			$r = self::add_receipt( sanitize_key( $in['id'] ), isset( $in['product'] ) ? $in['product'] : 0, isset( $in['qty'] ) ? $in['qty'] : 0, isset( $in['unit_cost'] ) ? $in['unit_cost'] : '', isset( $in['date'] ) ? $in['date'] : '', isset( $in['note'] ) ? $in['note'] : '' );
-			self::back( array_merge( $keep, array( 'msg' => is_wp_error( $r ) ? 'rcvbad' : 'rcv' ) ) );
+			$r = self::add_receipt( sanitize_key( $in['id'] ), isset( $in['product'] ) ? $in['product'] : 0, isset( $in['qty'] ) ? $in['qty'] : 0, isset( $in['unit_cost'] ) ? $in['unit_cost'] : '', isset( $in['date'] ) ? $in['date'] : '', isset( $in['note'] ) ? $in['note'] : '', isset( $in['kind'] ) && 'return' === $in['kind'] ? 'return' : 'in' );
+			self::back( array_merge( $keep, array( 'msg' => is_wp_error( $r ) ? 'rcvbad' : ( isset( $in['kind'] ) && 'return' === $in['kind'] ? 'ret' : 'rcv' ) ) ) );
 		}
 		if ( 'delrcv' === $do && ! empty( $in['rcv'] ) ) {
 			self::delete_receipt( sanitize_key( $in['rcv'] ) );
@@ -597,302 +759,228 @@ class PG_Suppliers {
 		$g     = function ( $k ) {
 			return isset( $_GET[ $k ] ) ? sanitize_text_field( wp_unslash( $_GET[ $k ] ) ) : ''; // phpcs:ignore
 		};
-		$from  = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $g( 'from' ) ) ? $g( 'from' ) : wp_date( 'Y-m-01', null, $tz );
-		$to    = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $g( 'to' ) ) ? $g( 'to' ) : wp_date( 'Y-m-d', null, $tz );
 		$edit  = sanitize_key( $g( 'edit' ) );
 		$open  = sanitize_key( $g( 'open' ) );
 		$msg   = sanitize_key( $g( 'msg' ) );
-		$rep   = self::report( $from, $to );
 		$all   = self::all();
 		$today = wp_date( 'Y-m-d', null, $tz );
 		$msgs  = array(
 			'saved'   => array( 'ok', __( 'Supplier saved.', 'product-glide' ) ),
 			'deleted' => array( 'ok', __( 'Supplier deleted.', 'product-glide' ) ),
-			'paid'    => array( 'ok', __( 'Payment saved.', 'product-glide' ) ),
+			'paid'    => array( 'ok', __( 'Payment added.', 'product-glide' ) ),
 			'paydel'  => array( 'ok', __( 'Payment deleted.', 'product-glide' ) ),
-			'rcv'     => array( 'ok', __( 'Delivery saved. Website stock was not changed.', 'product-glide' ) ),
-			'rcvdel'  => array( 'ok', __( 'Delivery deleted.', 'product-glide' ) ),
+			'rcv'     => array( 'ok', __( 'Books in added. Website stock was not changed.', 'product-glide' ) ),
+			'ret'     => array( 'ok', __( 'Return added. Website stock was not changed.', 'product-glide' ) ),
+			'rcvdel'  => array( 'ok', __( 'Entry deleted.', 'product-glide' ) ),
 			'name'    => array( 'err', __( 'Write the supplier name.', 'product-glide' ) ),
 			'amount'  => array( 'err', __( 'Enter an amount.', 'product-glide' ) ),
-			'rcvbad'  => array( 'err', __( 'Choose a book and enter how many copies came.', 'product-glide' ) ),
+			'rcvbad'  => array( 'err', __( 'Choose a book and enter how many copies.', 'product-glide' ) ),
 		);
+		$ledgers = array();
+		foreach ( $all as $sid => $s ) {
+			$ledgers[ $sid ] = self::ledger( $sid );
+		}
+		$total    = array_sum( wp_list_pluck( $ledgers, 'due' ) );
 		$products = wc_get_products( array( 'limit' => -1, 'status' => array( 'publish', 'private', 'draft' ), 'orderby' => 'title', 'order' => 'ASC' ) );
 		$post     = esc_url( admin_url( 'admin-post.php' ) );
 		$nonce    = wp_nonce_field( 'pg_suppliers', '_wpnonce', true, false );
-		$hidden   = '<input type="hidden" name="action" value="pg_suppliers"><input type="hidden" name="from" value="' . esc_attr( $from ) . '"><input type="hidden" name="to" value="' . esc_attr( $to ) . '">' . $nonce;
-		$url      = function ( $args = array() ) use ( $from, $to ) {
-			return esc_url( add_query_arg( array_merge( array( 'page' => 'pg-suppliers', 'from' => $from, 'to' => $to ), $args ), admin_url( 'admin.php' ) ) );
+		$hidden   = '<input type="hidden" name="action" value="pg_suppliers">' . $nonce;
+		$url      = function ( $args = array() ) {
+			return esc_url( add_query_arg( array_merge( array( 'page' => 'pg-suppliers' ), $args ), admin_url( 'admin.php' ) ) );
 		};
-		$total    = array_sum( wp_list_pluck( $rep['suppliers'], 'due' ) );
 		$showform = $edit || ! $all || 'new' === $open;
 		$cur      = $edit && isset( $all[ $edit ] ) ? $all[ $edit ] : array( 'id' => '', 'name' => '', 'phone' => '', 'note' => '', 'start' => $today, 'opening' => 0, 'basis' => 'received' );
 		$mine     = $cur['id'] ? array_map( 'intval', self::product_ids( $cur['id'] ) ) : array();
 		$initial  = function ( $name ) {
-			$name = trim( preg_replace( '/^(ড\.|ডঃ|dr\.?|md\.?|মোঃ)\s*/iu', '', $name ) );
-			return mb_substr( $name, 0, 1 );
+			return mb_substr( trim( preg_replace( '/^(ড\.|ডঃ|dr\.?|md\.?|মোঃ)\s*/iu', '', $name ) ), 0, 1 );
 		};
+		$day      = function ( $d ) use ( $tz, $today ) {
+			if ( $d === $today ) {
+				return __( 'Today', 'product-glide' );
+			}
+			return wp_date( 'd M Y', strtotime( $d . ' 12:00' ), $tz );
+		};
+		$types    = array(
+			'opening' => array( __( 'Opening balance', 'product-glide' ), '#6b6860', '#f3efe7' ),
+			'in'      => array( __( 'Books in', 'product-glide' ), '#2457a6', '#eaf0fa' ),
+			'return'  => array( __( 'Returned', 'product-glide' ), '#b7831f', '#fbf3e1' ),
+			'payment' => array( __( 'Payment', 'product-glide' ), '#2f6b4f', '#e8f3ec' ),
+			'sold'    => array( __( 'Sold', 'product-glide' ), '#6b6860', '#f3efe7' ),
+		);
 		?>
 		<div class="wrap pgs">
 		<style>
-			.pgs{--ink:#1c1c1a;--muted:#6b6860;--line:#ece6da;--soft:#f8f5ef;--card:#fff;--red:#b3261e;--green:#2f6b4f;--gold:#c8962c;max-width:1180px;color:var(--ink)}
+			.pgs{--ink:#1c1c1a;--muted:#6b6860;--line:#ece6da;--soft:#f8f5ef;--red:#b3261e;--green:#2f6b4f;max-width:1100px;color:var(--ink)}
 			.pgs *{box-sizing:border-box}
-			.pgs .pgs-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:18px 0 18px}
-			.pgs h1{font-size:26px;font-weight:700;margin:0;padding:0;letter-spacing:-.2px}
-			.pgs .sub{color:var(--muted);margin-top:4px;font-size:13px}
-			.pgs .btn{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink);font-weight:600;font-size:13px;text-decoration:none;cursor:pointer;transition:.15s}
-			.pgs .btn:hover{border-color:#d8cfbf;background:var(--soft);color:var(--ink)}
-			.pgs .btn.primary{background:var(--ink);border-color:var(--ink);color:#fff}
-			.pgs .btn.primary:hover{background:#000;color:#fff}
-			.pgs .btn.red{background:var(--red);border-color:var(--red);color:#fff}
+			.pgs .head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:18px 0}
+			.pgs h1{font-size:26px;font-weight:700;margin:0;padding:0}
+			.pgs .sub{color:var(--muted);font-size:13px}
+			.pgs .btn{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink);font-weight:600;font-size:13px;text-decoration:none;cursor:pointer}
+			.pgs .btn:hover{background:var(--soft);color:var(--ink)}
+			.pgs .btn.dark{background:var(--ink);border-color:var(--ink);color:#fff}
 			.pgs .btn.link{border:0;background:none;color:var(--red);padding:0;height:auto}
 			.pgs .note{padding:12px 16px;border-radius:12px;margin:0 0 16px;font-weight:500}
-			.pgs .note.ok{background:#eaf4ee;color:var(--green)}
-			.pgs .note.err{background:#fbeceb;color:var(--red)}
-			.pgs .hero{display:grid;grid-template-columns:1.2fr 2fr;gap:16px;margin-bottom:18px}
-			.pgs .panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 1px 2px rgba(28,28,26,.04)}
-			.pgs .total-label{color:var(--muted);font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.6px}
-			.pgs .total{font-size:40px;font-weight:800;margin:6px 0 2px;letter-spacing:-1px}
-			.pgs .total.zero{color:var(--green)}
-			.pgs .owe-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
-			.pgs .owe-row:first-child{border-top:0}
+			.pgs .note.ok{background:#eaf4ee;color:var(--green)}.pgs .note.err{background:#fbeceb;color:var(--red)}
+			.pgs .panel{background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 1px 2px rgba(28,28,26,.04)}
+			.pgs .summary{display:flex;gap:24px;align-items:center;flex-wrap:wrap;margin-bottom:20px}
+			.pgs .summary .big{font-size:38px;font-weight:800;letter-spacing:-1px;margin-top:4px}
+			.pgs .lbl{color:var(--muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px}
+			.pgs .who{display:flex;gap:10px;flex-wrap:wrap;margin-left:auto}
+			.pgs .who a{display:flex;align-items:center;gap:10px;padding:10px 14px;border:1px solid var(--line);border-radius:14px;text-decoration:none;color:var(--ink);background:var(--soft)}
+			.pgs .who b{font-size:16px}
 			.pgs .av{width:38px;height:38px;border-radius:12px;background:#f3ece0;color:var(--red);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;flex:none}
-			.pgs .owe-row .n{flex:1;font-weight:600}
-			.pgs .owe-row .n small{display:block;color:var(--muted);font-weight:400;font-size:12px}
-			.pgs .owe-row .v{font-weight:700;font-size:16px}
-			.pgs .filter{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+			.pgs .sup{background:#fff;border:1px solid var(--line);border-radius:18px;margin-bottom:20px;overflow:hidden}
+			.pgs .top{display:flex;align-items:center;gap:14px;padding:20px 22px;flex-wrap:wrap}
+			.pgs .top .av{width:48px;height:48px;font-size:20px;border-radius:14px}
+			.pgs .top h2{margin:0;font-size:19px;font-weight:700}
+			.pgs .chip{display:inline-block;font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--soft);color:var(--muted);margin:4px 4px 0 0}
+			.pgs .due{margin-left:auto;text-align:right}
+			.pgs .due b{display:block;font-size:30px;font-weight:800;color:var(--red);letter-spacing:-.5px}
+			.pgs .due b.zero{color:var(--green)}
+			.pgs .entry{background:var(--soft);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:14px 22px}
+			.pgs .seg{display:inline-flex;background:#fff;border:1px solid var(--line);border-radius:12px;padding:3px;margin-bottom:10px}
+			.pgs .seg label{padding:7px 14px;border-radius:9px;font-weight:600;font-size:13px;cursor:pointer;color:var(--muted)}
+			.pgs .seg input{display:none}
+			.pgs .seg input:checked+span{color:#fff}
+			.pgs .seg label:has(input:checked){background:var(--ink);color:#fff}
+			.pgs .line{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 			.pgs input[type=date],.pgs input[type=text],.pgs input[type=number],.pgs select,.pgs textarea{height:38px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:#fff;font-size:13px;box-shadow:none;max-width:100%}
-			.pgs textarea{height:auto;padding:10px 12px}
+			.pgs textarea{height:auto;padding:10px 12px;width:100%}
 			.pgs input:focus,.pgs select:focus,.pgs textarea:focus{border-color:var(--ink);box-shadow:0 0 0 2px rgba(28,28,26,.08);outline:0}
-			.pgs .sup{background:var(--card);border:1px solid var(--line);border-radius:18px;margin-bottom:16px;overflow:hidden}
-			.pgs .sup-top{display:flex;align-items:center;gap:14px;padding:20px 22px;flex-wrap:wrap}
-			.pgs .sup-top .av{width:48px;height:48px;font-size:20px;border-radius:14px}
-			.pgs .sup-top h2{margin:0;font-size:18px;font-weight:700}
-			.pgs .chip{display:inline-block;font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--soft);color:var(--muted);margin-top:4px}
-			.pgs .sup-due{margin-left:auto;text-align:right}
-			.pgs .sup-due b{display:block;font-size:26px;font-weight:800;color:var(--red);letter-spacing:-.5px}
-			.pgs .sup-due b.zero{color:var(--green)}
-			.pgs .sup-due span{color:var(--muted);font-size:12px}
-			.pgs .kpis{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--soft)}
-			.pgs .kpi{padding:14px 22px;border-left:1px solid var(--line)}
-			.pgs .kpi:first-child{border-left:0}
-			.pgs .kpi span{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
-			.pgs .kpi b{font-size:17px;font-weight:700}
-			.pgs .kpi small{color:var(--muted);font-weight:500}
-			.pgs .tabs{display:flex;gap:4px;padding:10px 16px 0;border-bottom:1px solid var(--line);overflow-x:auto}
-			.pgs .tab{padding:10px 14px;font-weight:600;font-size:13px;color:var(--muted);border:0;background:none;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap}
-			.pgs .tab.on{color:var(--ink);border-bottom-color:var(--red)}
-			.pgs .pane{display:none;padding:18px 22px 22px}
-			.pgs .pane.on{display:block}
+			.pgs .stock{display:flex;gap:8px;flex-wrap:wrap;padding:14px 22px 4px}
+			.pgs .stock span{font-size:12px;padding:6px 10px;border-radius:10px;background:var(--soft)}
+			.pgs .stock b{font-size:13px}
 			.pgs table.t{width:100%;border-collapse:collapse;font-size:13px}
-			.pgs table.t th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:8px 10px;border-bottom:1px solid var(--line)}
-			.pgs table.t td{padding:11px 10px;border-bottom:1px solid #f4efe6;vertical-align:middle}
-			.pgs table.t tr:last-child td{border-bottom:0}
-			.pgs table.t .r{text-align:right}
-			.pgs .empty{color:var(--muted);padding:18px 0;text-align:center}
-			.pgs .form-row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
-			.pgs .form-row label{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:600;color:var(--muted)}
-			.pgs .inline-form{background:var(--soft);border-radius:14px;padding:16px;margin-bottom:16px}
-			.pgs .x{border:0;background:none;color:#b8b1a4;cursor:pointer;font-size:16px;padding:4px}
-			.pgs .x:hover{color:var(--red)}
-			.pgs .books{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px;max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:10px}
+			.pgs table.t th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;padding:10px 12px;border-bottom:1px solid var(--line)}
+			.pgs table.t td{padding:11px 12px;border-bottom:1px solid #f4efe6;vertical-align:middle}
+			.pgs table.t .r{text-align:right;white-space:nowrap}
+			.pgs .tag{display:inline-block;font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;margin-right:6px}
+			.pgs .plus{color:var(--red);font-weight:700}.pgs .minus{color:var(--green);font-weight:700}
+			.pgs tr.more{display:none}.pgs .showall tr.more{display:table-row}
+			.pgs .x{border:0;background:none;color:#c4bdb0;cursor:pointer;font-size:15px}.pgs .x:hover{color:var(--red)}
+			.pgs .foot{display:flex;justify-content:space-between;align-items:center;padding:12px 22px 18px;gap:10px;flex-wrap:wrap}
+			.pgs .books{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px;max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:10px}
 			.pgs .books label{display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border-radius:8px;font-size:13px}
-			.pgs .books label:hover{background:var(--soft)}
 			.pgs .books small{color:var(--muted);display:block}
-			.pgs .help{color:var(--muted);font-size:12px;margin:4px 0 12px}
-			.pgs .unassigned{background:#fffaf0;border:1px dashed #e6cf9c;border-radius:14px;padding:14px 18px;margin-bottom:16px;font-size:13px}
-			@media (max-width:900px){.pgs .hero{grid-template-columns:1fr}.pgs .kpis{grid-template-columns:repeat(2,1fr)}.pgs .kpi:nth-child(3){border-left:0}.pgs .kpi:nth-child(n+3){border-top:1px solid var(--line)}}
-			@media (max-width:560px){.pgs .sup-due{margin-left:0;text-align:left;width:100%}.pgs .total{font-size:32px}}
+			.pgs .frow{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
+			.pgs .frow label{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:600;color:var(--muted)}
+			@media (max-width:600px){.pgs .due{margin-left:0;text-align:left;width:100%}.pgs .who{margin-left:0}.pgs table.t .hide-sm{display:none}}
 		</style>
 
-		<div class="pgs-head">
-			<div>
-				<h1><?php esc_html_e( 'Suppliers', 'product-glide' ); ?></h1>
-				<div class="sub"><?php esc_html_e( 'Who supplies which book, what came in, what you paid and what you still owe.', 'product-glide' ); ?></div>
-			</div>
-			<a class="btn primary" href="<?php echo $url( array( 'open' => 'new' ) ); // phpcs:ignore ?>#pgs-form">+ <?php esc_html_e( 'Add supplier', 'product-glide' ); ?></a>
+		<div class="head">
+			<div><h1><?php esc_html_e( 'Suppliers', 'product-glide' ); ?></h1><div class="sub"><?php esc_html_e( 'One running account per supplier: books in, returns, payments and what you owe now.', 'product-glide' ); ?></div></div>
+			<a class="btn dark" href="<?php echo $url( array( 'open' => 'new' ) ); // phpcs:ignore ?>#pgs-form">+ <?php esc_html_e( 'Add supplier', 'product-glide' ); ?></a>
 		</div>
 
-		<?php if ( isset( $msgs[ $msg ] ) ) : ?>
-			<div class="note <?php echo esc_attr( $msgs[ $msg ][0] ); ?>"><?php echo esc_html( $msgs[ $msg ][1] ); ?></div>
-		<?php endif; ?>
+		<?php if ( isset( $msgs[ $msg ] ) ) : ?><div class="note <?php echo esc_attr( $msgs[ $msg ][0] ); ?>"><?php echo esc_html( $msgs[ $msg ][1] ); ?></div><?php endif; ?>
 
-		<?php if ( $rep['suppliers'] ) : ?>
-		<div class="hero">
-			<div class="panel">
-				<div class="total-label"><?php esc_html_e( 'You owe suppliers', 'product-glide' ); ?></div>
-				<div class="total <?php echo $total > 0 ? '' : 'zero'; ?>"><?php echo self::money( $total ); // phpcs:ignore ?></div>
-				<div class="sub"><?php echo esc_html( sprintf( /* translators: date */ __( 'As of today, %s', 'product-glide' ), wp_date( 'd M Y', null, $tz ) ) ); ?></div>
+		<?php if ( $all ) : ?>
+		<div class="panel summary">
+			<div><div class="lbl"><?php esc_html_e( 'You owe in total', 'product-glide' ); ?></div><div class="big" style="color:<?php echo $total > 0 ? 'var(--red)' : 'var(--green)'; ?>"><?php echo self::money( $total ); // phpcs:ignore ?></div></div>
+			<div class="who">
+			<?php foreach ( $ledgers as $sid => $L ) : ?>
+				<a href="#sup-<?php echo esc_attr( $sid ); ?>"><span class="av"><?php echo esc_html( $initial( $L['supplier']['name'] ) ); ?></span><span><?php echo esc_html( $L['supplier']['name'] ); ?><br><b style="color:<?php echo $L['due'] > 0 ? 'var(--red)' : 'var(--green)'; ?>"><?php echo self::money( $L['due'] ); // phpcs:ignore ?></b></span></a>
+			<?php endforeach; ?>
 			</div>
-			<div class="panel">
-				<?php foreach ( $rep['suppliers'] as $x ) : ?>
-					<div class="owe-row">
-						<div class="av"><?php echo esc_html( $initial( $x['name'] ) ); ?></div>
-						<div class="n"><?php echo esc_html( $x['name'] ); ?><small><?php echo 'received' === $x['basis'] ? esc_html__( 'Charged by books received', 'product-glide' ) : esc_html__( 'Charged by books sold', 'product-glide' ); ?></small></div>
-						<div class="v" style="color:<?php echo $x['due'] > 0 ? 'var(--red)' : 'var(--green)'; ?>"><?php echo self::money( $x['due'] ); // phpcs:ignore ?></div>
-					</div>
-				<?php endforeach; ?>
-			</div>
-		</div>
-
-		<div class="pgs-head" style="margin-top:0">
-			<form class="filter" method="get">
-				<input type="hidden" name="page" value="pg-suppliers">
-				<span class="sub" style="margin:0;font-weight:600"><?php esc_html_e( 'Period', 'product-glide' ); ?></span>
-				<input type="date" name="from" value="<?php echo esc_attr( $from ); ?>">
-				<span class="sub" style="margin:0">–</span>
-				<input type="date" name="to" value="<?php echo esc_attr( $to ); ?>">
-				<button class="btn"><?php esc_html_e( 'Show', 'product-glide' ); ?></button>
-			</form>
-			<div class="sub" style="margin:0"><?php echo esc_html( sprintf( /* translators: statuses */ __( 'Books sold = orders marked %s', 'product-glide' ), implode( ', ', array_map( 'wc_get_order_status_name', $rep['statuses'] ) ) ) ); ?></div>
 		</div>
 		<?php endif; ?>
 
-		<?php foreach ( $rep['suppliers'] as $r ) : $sid = $r['id']; $s = $all[ $sid ]; $books = self::product_ids( $sid ); $rcvs = self::receipts( $sid ); $pays = self::payments( $sid ); ?>
-		<div class="sup" data-sup="<?php echo esc_attr( $sid ); ?>">
-			<div class="sup-top">
-				<div class="av"><?php echo esc_html( $initial( $r['name'] ) ); ?></div>
+		<?php foreach ( $ledgers as $sid => $L ) : $s = $L['supplier']; $books = self::product_ids( $sid ); ?>
+		<div class="sup" id="sup-<?php echo esc_attr( $sid ); ?>">
+			<div class="top">
+				<div class="av"><?php echo esc_html( $initial( $s['name'] ) ); ?></div>
 				<div>
-					<h2><?php echo esc_html( $r['name'] ); ?></h2>
-					<span class="chip"><?php echo esc_html( sprintf( /* translators: date */ __( 'Account since %s', 'product-glide' ), $r['start'] ? wp_date( 'd M Y', strtotime( $r['start'] . ' 12:00' ), $tz ) : '—' ) ); ?></span>
+					<h2><?php echo esc_html( $s['name'] ); ?></h2>
+					<span class="chip"><?php echo 'received' === $L['basis'] ? esc_html__( 'You owe for books received', 'product-glide' ) : esc_html__( 'You owe for books sold', 'product-glide' ); ?></span>
+					<span class="chip"><?php echo esc_html( sprintf( /* translators: date */ __( 'Since %s', 'product-glide' ), $day( $L['start'] ) ) ); ?></span>
 					<?php if ( $s['phone'] ) : ?><span class="chip"><?php echo esc_html( $s['phone'] ); ?></span><?php endif; ?>
 				</div>
-				<div class="sup-due">
-					<b class="<?php echo $r['due'] > 0 ? '' : 'zero'; ?>"><?php echo self::money( $r['due'] ); // phpcs:ignore ?></b>
-					<span><?php esc_html_e( 'you owe now', 'product-glide' ); ?></span>
+				<div class="due"><b class="<?php echo $L['due'] > 0 ? '' : 'zero'; ?>"><?php echo self::money( $L['due'] ); // phpcs:ignore ?></b><span class="sub"><?php esc_html_e( 'you owe now', 'product-glide' ); ?></span></div>
+			</div>
+
+			<form class="entry" method="post" action="<?php echo $post; // phpcs:ignore ?>" data-entry>
+				<?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="entry"><input type="hidden" name="id" value="<?php echo esc_attr( $sid ); ?>">
+				<div class="seg">
+					<label><input type="radio" name="kind" value="in" checked> <?php esc_html_e( 'Books in', 'product-glide' ); ?></label>
+					<label><input type="radio" name="kind" value="return"> <?php esc_html_e( 'Return to supplier', 'product-glide' ); ?></label>
+					<label><input type="radio" name="kind" value="payment"> <?php esc_html_e( 'Payment', 'product-glide' ); ?></label>
 				</div>
-			</div>
-			<div class="kpis">
-				<div class="kpi"><span><?php esc_html_e( 'Opening balance', 'product-glide' ); ?></span><b><?php echo self::money( $r['opening'] ); // phpcs:ignore ?></b></div>
-				<?php if ( 'received' === $r['basis'] ) : ?>
-				<div class="kpi"><span><?php esc_html_e( 'Books received', 'product-glide' ); ?></span><b><?php echo self::money( $r['recv_all'] ); // phpcs:ignore ?></b> <small><?php echo esc_html( sprintf( /* translators: copies */ __( '%s copies', 'product-glide' ), number_format_i18n( $r['recv_qty_all'] ) ) ); ?></small></div>
-				<?php else : ?>
-				<div class="kpi"><span><?php esc_html_e( 'Books sold × cost', 'product-glide' ); ?></span><b><?php echo self::money( $r['owed_all'] ); // phpcs:ignore ?></b></div>
-				<?php endif; ?>
-				<div class="kpi"><span><?php esc_html_e( 'Paid', 'product-glide' ); ?></span><b style="color:var(--green)"><?php echo self::money( $r['paid_all'] ); // phpcs:ignore ?></b></div>
-				<div class="kpi"><span><?php esc_html_e( 'Sold in this period', 'product-glide' ); ?></span><b><?php echo esc_html( number_format_i18n( $r['qty'] ) ); ?></b> <small><?php esc_html_e( 'copies', 'product-glide' ); ?> · <?php echo self::money( $r['sales'] ); // phpcs:ignore ?></small></div>
-			</div>
-			<div class="tabs">
-				<button type="button" class="tab on" data-pane="rcv"><?php esc_html_e( 'Deliveries', 'product-glide' ); ?></button>
-				<button type="button" class="tab" data-pane="pay"><?php esc_html_e( 'Payments', 'product-glide' ); ?></button>
-				<button type="button" class="tab" data-pane="sold"><?php esc_html_e( 'Sales this period', 'product-glide' ); ?></button>
-				<button type="button" class="tab" data-pane="books"><?php echo esc_html( sprintf( /* translators: n */ __( 'Books (%d)', 'product-glide' ), count( $books ) ) ); ?></button>
-			</div>
+				<div class="line">
+					<select name="product" data-books style="min-width:220px;flex:2"><?php foreach ( $books as $bid ) : ?><option value="<?php echo esc_attr( $bid ); ?>"><?php echo esc_html( get_the_title( $bid ) ); ?></option><?php endforeach; ?></select>
+					<input type="number" name="qty" placeholder="<?php esc_attr_e( 'Copies', 'product-glide' ); ?>" data-books style="width:100px">
+					<input type="number" step="0.01" name="unit_cost" placeholder="<?php esc_attr_e( 'Price/copy (cost)', 'product-glide' ); ?>" data-books style="width:150px">
+					<input type="number" step="0.01" name="amount" placeholder="<?php esc_attr_e( 'Amount paid', 'product-glide' ); ?>" data-pay style="width:160px;display:none">
+					<input type="date" name="date" value="<?php echo esc_attr( $today ); ?>">
+					<input type="text" name="note" placeholder="<?php esc_attr_e( 'Note (optional)', 'product-glide' ); ?>" style="flex:1;min-width:140px">
+					<button class="btn dark"><?php esc_html_e( 'Add', 'product-glide' ); ?></button>
+				</div>
+			</form>
 
-			<div class="pane on" data-pane="rcv">
-				<form class="inline-form" method="post" action="<?php echo $post; // phpcs:ignore ?>">
-					<?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="receive"><input type="hidden" name="id" value="<?php echo esc_attr( $sid ); ?>">
-					<div class="form-row">
-						<label style="flex:2;min-width:200px"><?php esc_html_e( 'Book', 'product-glide' ); ?>
-							<select name="product" required><?php foreach ( $books as $bid ) : ?><option value="<?php echo esc_attr( $bid ); ?>"><?php echo esc_html( get_the_title( $bid ) ); ?></option><?php endforeach; ?></select></label>
-						<label><?php esc_html_e( 'Copies', 'product-glide' ); ?><input type="number" name="qty" required style="width:90px"></label>
-						<label><?php esc_html_e( 'Price per copy', 'product-glide' ); ?><input type="number" step="0.01" name="unit_cost" placeholder="<?php esc_attr_e( 'cost price', 'product-glide' ); ?>" style="width:120px"></label>
-						<label><?php esc_html_e( 'Date', 'product-glide' ); ?><input type="date" name="date" value="<?php echo esc_attr( $today ); ?>"></label>
-						<label style="flex:1;min-width:150px"><?php esc_html_e( 'Note', 'product-glide' ); ?><input type="text" name="note" placeholder="<?php esc_attr_e( 'Challan no…', 'product-glide' ); ?>"></label>
-						<button class="btn primary"><?php esc_html_e( 'Add delivery', 'product-glide' ); ?></button>
-					</div>
-					<div class="help" style="margin:0"><?php esc_html_e( 'Empty price uses the book\'s cost price. Website stock is not changed.', 'product-glide' ); ?></div>
-				</form>
-				<?php if ( $rcvs ) : ?>
-				<table class="t"><thead><tr><th><?php esc_html_e( 'Date', 'product-glide' ); ?></th><th><?php esc_html_e( 'Book', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Copies', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Price', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Total', 'product-glide' ); ?></th><th></th></tr></thead><tbody>
-				<?php foreach ( $rcvs as $x ) : ?>
-					<tr><td><?php echo esc_html( wp_date( 'd M Y', strtotime( $x['date'] . ' 12:00' ), $tz ) ); ?><?php echo $x['note'] ? '<br><small class="sub">' . esc_html( $x['note'] ) . '</small>' : ''; ?></td><td><?php echo esc_html( $x['name'] ); ?></td><td class="r"><?php echo esc_html( number_format_i18n( $x['qty'] ) ); ?></td><td class="r"><?php echo self::money( $x['unit_cost'] ); // phpcs:ignore ?></td><td class="r"><b><?php echo self::money( $x['total'] ); // phpcs:ignore ?></b></td>
-					<td class="r"><form method="post" action="<?php echo $post; // phpcs:ignore ?>" onsubmit="return confirm('Delete this delivery?')"><?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="delrcv"><input type="hidden" name="rcv" value="<?php echo esc_attr( $x['id'] ); ?>"><button class="x" title="<?php esc_attr_e( 'Delete', 'product-glide' ); ?>">✕</button></form></td></tr>
+			<?php $st = array_filter( $L['stock'], function ( $b ) { return $b['in'] || $b['sold'] || $b['returned']; } ); if ( $st ) : ?>
+			<div class="stock">
+				<?php foreach ( $st as $b ) : ?>
+					<span title="<?php echo esc_attr( sprintf( 'In %d · returned %d · sold %d', $b['in'], $b['returned'], $b['sold'] ) ); ?>"><?php echo esc_html( $b['name'] ); ?> — <b><?php echo esc_html( sprintf( /* translators: n */ __( '%d in hand', 'product-glide' ), $b['left'] ) ); ?></b> <span class="sub">(<?php echo esc_html( sprintf( '%d in, %d sold%s', $b['in'], $b['sold'], $b['returned'] ? ', ' . $b['returned'] . ' returned' : '' ) ); ?>)</span></span>
+				<?php endforeach; ?>
+			</div>
+			<?php endif; ?>
+
+			<div style="padding:8px 10px 0" class="<?php echo $open === $sid ? 'showall' : ''; ?>" data-ledger>
+			<?php if ( $L['lines'] ) : ?>
+				<table class="t"><thead><tr><th><?php esc_html_e( 'Date', 'product-glide' ); ?></th><th><?php esc_html_e( 'Entry', 'product-glide' ); ?></th><th class="r hide-sm"><?php esc_html_e( 'Copies', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Amount', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'You owe', 'product-glide' ); ?></th><th></th></tr></thead><tbody>
+				<?php foreach ( $L['lines'] as $i => $l ) : $t = $types[ $l['type'] ]; ?>
+					<tr class="<?php echo $i >= 12 ? 'more' : ''; ?>">
+						<td style="white-space:nowrap"><?php echo esc_html( $day( $l['date'] ) ); ?></td>
+						<td><span class="tag" style="color:<?php echo esc_attr( $t[1] ); ?>;background:<?php echo esc_attr( $t[2] ); ?>"><?php echo esc_html( $t[0] ); ?></span><?php echo 'payment' === $l['type'] || 'opening' === $l['type'] ? '' : esc_html( $l['text'] ); ?><?php echo ! empty( $l['note'] ) ? ' <span class="sub">· ' . esc_html( $l['note'] ) . '</span>' : ''; ?><?php echo ! empty( $l['price'] ) ? ' <span class="sub">@ ' . self::money( $l['price'] ) . '</span>' : ''; // phpcs:ignore ?></td>
+						<td class="r hide-sm"><?php echo $l['qty'] ? esc_html( ( 'in' === $l['type'] ? '+' : '−' ) . number_format_i18n( $l['qty'] ) ) : ''; ?></td>
+						<td class="r"><?php if ( $l['amount'] ) : ?><span class="<?php echo $l['amount'] > 0 ? 'plus' : 'minus'; ?>"><?php echo esc_html( $l['amount'] > 0 ? '+' : '−' ); ?><?php echo self::money( abs( $l['amount'] ) ); // phpcs:ignore ?></span><?php else : ?><span class="sub">—</span><?php endif; ?></td>
+						<td class="r"><b><?php echo self::money( $l['balance'] ); // phpcs:ignore ?></b></td>
+						<td class="r"><?php if ( $l['id'] ) : ?><form method="post" action="<?php echo $post; // phpcs:ignore ?>" onsubmit="return confirm('Delete this entry?')"><?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="open" value="<?php echo esc_attr( $sid ); ?>"><input type="hidden" name="do" value="<?php echo 'payment' === $l['type'] ? 'delpay' : 'delrcv'; ?>"><input type="hidden" name="<?php echo 'payment' === $l['type'] ? 'pay' : 'rcv'; ?>" value="<?php echo esc_attr( $l['id'] ); ?>"><button class="x" title="<?php esc_attr_e( 'Delete', 'product-glide' ); ?>">✕</button></form><?php endif; ?></td>
+					</tr>
 				<?php endforeach; ?>
 				</tbody></table>
-				<?php else : ?><div class="empty"><?php esc_html_e( 'No deliveries yet.', 'product-glide' ); ?></div><?php endif; ?>
+			<?php else : ?><p class="sub" style="padding:14px 12px"><?php esc_html_e( 'No entries yet. Add books in or a payment above.', 'product-glide' ); ?></p><?php endif; ?>
 			</div>
-
-			<div class="pane" data-pane="pay">
-				<form class="inline-form" method="post" action="<?php echo $post; // phpcs:ignore ?>">
-					<?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="pay"><input type="hidden" name="id" value="<?php echo esc_attr( $sid ); ?>">
-					<div class="form-row">
-						<label><?php esc_html_e( 'Amount', 'product-glide' ); ?><input type="number" step="0.01" name="amount" required style="width:140px"></label>
-						<label><?php esc_html_e( 'Date', 'product-glide' ); ?><input type="date" name="date" value="<?php echo esc_attr( $today ); ?>"></label>
-						<label style="flex:1;min-width:180px"><?php esc_html_e( 'Note', 'product-glide' ); ?><input type="text" name="note" placeholder="<?php esc_attr_e( 'bKash, cash, bank…', 'product-glide' ); ?>"></label>
-						<button class="btn primary"><?php esc_html_e( 'Add payment', 'product-glide' ); ?></button>
-					</div>
-				</form>
-				<?php if ( $pays ) : ?>
-				<table class="t"><thead><tr><th><?php esc_html_e( 'Date', 'product-glide' ); ?></th><th><?php esc_html_e( 'Note', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Amount', 'product-glide' ); ?></th><th></th></tr></thead><tbody>
-				<?php foreach ( $pays as $x ) : ?>
-					<tr><td><?php echo esc_html( wp_date( 'd M Y', strtotime( $x['date'] . ' 12:00' ), $tz ) ); ?></td><td><?php echo esc_html( $x['note'] ); ?></td><td class="r"><b style="color:var(--green)"><?php echo self::money( $x['amount'] ); // phpcs:ignore ?></b></td>
-					<td class="r"><form method="post" action="<?php echo $post; // phpcs:ignore ?>" onsubmit="return confirm('Delete this payment?')"><?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="delpay"><input type="hidden" name="pay" value="<?php echo esc_attr( $x['id'] ); ?>"><button class="x" title="<?php esc_attr_e( 'Delete', 'product-glide' ); ?>">✕</button></form></td></tr>
-				<?php endforeach; ?>
-				</tbody></table>
-				<?php else : ?><div class="empty"><?php esc_html_e( 'No payments yet.', 'product-glide' ); ?></div><?php endif; ?>
-			</div>
-
-			<div class="pane" data-pane="sold">
-				<?php if ( $r['products'] ) : ?>
-				<table class="t"><thead><tr><th><?php esc_html_e( 'Book', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Copies sold', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Sales', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'At cost', 'product-glide' ); ?></th></tr></thead><tbody>
-				<?php foreach ( $r['products'] as $p ) : ?>
-					<tr><td><?php echo esc_html( $p['name'] ); ?></td><td class="r"><?php echo esc_html( number_format_i18n( $p['qty'] ) ); ?></td><td class="r"><?php echo self::money( $p['sales'] ); // phpcs:ignore ?></td><td class="r"><?php echo self::money( $p['cost'] ); // phpcs:ignore ?></td></tr>
-				<?php endforeach; ?>
-				</tbody></table>
-				<?php else : ?><div class="empty"><?php esc_html_e( 'No sales in this period.', 'product-glide' ); ?></div><?php endif; ?>
-			</div>
-
-			<div class="pane" data-pane="books">
-				<?php if ( $books ) : ?>
-				<table class="t"><thead><tr><th><?php esc_html_e( 'Book', 'product-glide' ); ?></th><th class="r"><?php esc_html_e( 'Cost price', 'product-glide' ); ?></th></tr></thead><tbody>
-				<?php foreach ( $books as $bid ) : $c = class_exists( 'PG_Profit' ) ? PG_Profit::get_cost( $bid ) : null; ?>
-					<tr><td><?php echo esc_html( get_the_title( $bid ) ); ?></td><td class="r"><?php echo null === $c ? '<span class="sub">' . esc_html__( 'not set', 'product-glide' ) . '</span>' : self::money( $c ); // phpcs:ignore ?></td></tr>
-				<?php endforeach; ?>
-				</tbody></table>
-				<?php else : ?><div class="empty"><?php esc_html_e( 'No books assigned.', 'product-glide' ); ?></div><?php endif; ?>
-				<p style="margin:14px 0 0"><a class="btn" href="<?php echo $url( array( 'edit' => $sid ) ); // phpcs:ignore ?>#pgs-form"><?php esc_html_e( 'Edit supplier & books', 'product-glide' ); ?></a></p>
+			<div class="foot">
+				<?php if ( count( $L['lines'] ) > 12 ) : ?><button type="button" class="btn" data-more><?php esc_html_e( 'Show all entries', 'product-glide' ); ?></button><?php else : ?><span></span><?php endif; ?>
+				<a class="btn" href="<?php echo $url( array( 'edit' => $sid ) ); // phpcs:ignore ?>#pgs-form"><?php esc_html_e( 'Edit supplier & books', 'product-glide' ); ?></a>
 			</div>
 		</div>
 		<?php endforeach; ?>
 
-		<?php if ( ! empty( $rep['unassigned'] ) && $rep['unassigned']['qty'] ) : $u = $rep['unassigned']; ?>
-			<div class="unassigned"><b><?php esc_html_e( 'Sold this period with no supplier:', 'product-glide' ); ?></b> <?php echo esc_html( implode( ', ', array_map( function ( $p ) { return $p['name'] . ' (' . $p['qty'] . ')'; }, $u['products'] ) ) ); ?></div>
-		<?php endif; ?>
-
 		<?php if ( $showform ) : ?>
-		<div class="panel" id="pgs-form" style="max-width:760px;margin-top:8px">
+		<div class="panel" id="pgs-form" style="max-width:760px">
 			<h2 style="margin:0 0 16px;font-size:18px"><?php echo $cur['id'] ? esc_html__( 'Edit supplier', 'product-glide' ) : esc_html__( 'Add a supplier', 'product-glide' ); ?></h2>
 			<form method="post" action="<?php echo $post; // phpcs:ignore ?>">
 				<?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="save"><input type="hidden" name="id" value="<?php echo esc_attr( $cur['id'] ); ?>">
-				<div class="form-row">
+				<div class="frow">
 					<label style="flex:2;min-width:220px"><?php esc_html_e( 'Name', 'product-glide' ); ?><input type="text" name="name" value="<?php echo esc_attr( $cur['name'] ); ?>" required></label>
 					<label style="flex:1;min-width:160px"><?php esc_html_e( 'Phone', 'product-glide' ); ?><input type="text" name="phone" value="<?php echo esc_attr( $cur['phone'] ); ?>"></label>
 				</div>
-				<div class="form-row">
-					<label style="flex:1;min-width:240px"><?php esc_html_e( 'What you owe is counted by', 'product-glide' ); ?>
-						<select name="basis"><option value="received" <?php selected( isset( $cur['basis'] ) ? $cur['basis'] : 'received', 'received' ); ?>><?php esc_html_e( 'Books received (deliveries / challans)', 'product-glide' ); ?></option><option value="sold" <?php selected( isset( $cur['basis'] ) ? $cur['basis'] : 'received', 'sold' ); ?>><?php esc_html_e( 'Books sold (delivered orders × cost price)', 'product-glide' ); ?></option></select></label>
+				<div class="frow">
+					<label style="flex:1;min-width:240px"><?php esc_html_e( 'You owe for', 'product-glide' ); ?><select name="basis"><option value="received" <?php selected( isset( $cur['basis'] ) ? $cur['basis'] : 'received', 'received' ); ?>><?php esc_html_e( 'Books received (books in − returns)', 'product-glide' ); ?></option><option value="sold" <?php selected( isset( $cur['basis'] ) ? $cur['basis'] : 'received', 'sold' ); ?>><?php esc_html_e( 'Books sold (delivered orders × cost price)', 'product-glide' ); ?></option></select></label>
 					<label><?php esc_html_e( 'Account starts on', 'product-glide' ); ?><input type="date" name="start" value="<?php echo esc_attr( isset( $cur['start'] ) ? $cur['start'] : $today ); ?>"></label>
 					<label><?php esc_html_e( 'Owed on that day', 'product-glide' ); ?><input type="number" step="0.01" name="opening" value="<?php echo esc_attr( isset( $cur['opening'] ) ? $cur['opening'] : 0 ); ?>" style="width:150px"></label>
 				</div>
-				<div class="help"><?php esc_html_e( 'Only deliveries, sales and payments from the start date on are counted. Put what you owed on that day as the opening balance.', 'product-glide' ); ?></div>
-				<div class="form-row"><label style="flex:1"><?php esc_html_e( 'Note', 'product-glide' ); ?><textarea name="note" rows="2"><?php echo esc_textarea( $cur['note'] ); ?></textarea></label></div>
-				<div class="total-label" style="margin:8px 0 8px"><?php esc_html_e( 'Books from this supplier', 'product-glide' ); ?></div>
+				<div class="frow"><label style="flex:1"><?php esc_html_e( 'Note', 'product-glide' ); ?><textarea name="note" rows="2"><?php echo esc_textarea( $cur['note'] ); ?></textarea></label></div>
+				<div class="lbl" style="margin:8px 0"><?php esc_html_e( 'Books from this supplier', 'product-glide' ); ?></div>
 				<div class="books">
 				<?php foreach ( $products as $p ) : $other = self::of_product( $p->get_id() ); $is_combo = class_exists( 'PG_Combo' ) && PG_Combo::is_combo( $p ); ?>
-					<label><input type="checkbox" name="products[]" value="<?php echo esc_attr( $p->get_id() ); ?>" <?php checked( in_array( $p->get_id(), $mine, true ) ); ?> <?php disabled( $is_combo ); ?>>
-					<span><?php echo esc_html( $p->get_name() ); ?>
-					<?php if ( $is_combo ) : ?><small><?php esc_html_e( 'Combo, counted by its books', 'product-glide' ); ?></small><?php elseif ( $other && $other !== $cur['id'] && isset( $all[ $other ] ) ) : ?><small><?php echo esc_html( sprintf( /* translators: supplier */ __( 'Now: %s', 'product-glide' ), $all[ $other ]['name'] ) ); ?></small><?php endif; ?></span></label>
+					<label><input type="checkbox" name="products[]" value="<?php echo esc_attr( $p->get_id() ); ?>" <?php checked( in_array( $p->get_id(), $mine, true ) ); ?> <?php disabled( $is_combo ); ?>><span><?php echo esc_html( $p->get_name() ); ?><?php if ( $is_combo ) : ?><small><?php esc_html_e( 'Combo, counted by its books', 'product-glide' ); ?></small><?php elseif ( $other && $other !== $cur['id'] && isset( $all[ $other ] ) ) : ?><small><?php echo esc_html( sprintf( /* translators: s */ __( 'Now: %s', 'product-glide' ), $all[ $other ]['name'] ) ); ?></small><?php endif; ?></span></label>
 				<?php endforeach; ?>
 				</div>
-				<div style="display:flex;gap:10px;align-items:center;margin-top:16px">
-					<button class="btn primary"><?php esc_html_e( 'Save supplier', 'product-glide' ); ?></button>
-					<?php if ( $all ) : ?><a class="btn" href="<?php echo $url(); // phpcs:ignore ?>"><?php esc_html_e( 'Cancel', 'product-glide' ); ?></a><?php endif; ?>
-				</div>
+				<div style="display:flex;gap:10px;margin-top:16px"><button class="btn dark"><?php esc_html_e( 'Save supplier', 'product-glide' ); ?></button><?php if ( $all ) : ?><a class="btn" href="<?php echo $url(); // phpcs:ignore ?>"><?php esc_html_e( 'Cancel', 'product-glide' ); ?></a><?php endif; ?></div>
 			</form>
-			<?php if ( $cur['id'] ) : ?>
-			<form method="post" action="<?php echo $post; // phpcs:ignore ?>" style="margin-top:14px" onsubmit="return confirm('Delete this supplier? Its books will have no supplier. Deliveries and payments stay in the history.')"><?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="delete"><input type="hidden" name="id" value="<?php echo esc_attr( $cur['id'] ); ?>"><button class="btn link"><?php esc_html_e( 'Delete supplier', 'product-glide' ); ?></button></form>
-			<?php endif; ?>
+			<?php if ( $cur['id'] ) : ?><form method="post" action="<?php echo $post; // phpcs:ignore ?>" style="margin-top:14px" onsubmit="return confirm('Delete this supplier? Its books will have no supplier. Entries stay in the history.')"><?php echo $hidden; // phpcs:ignore ?><input type="hidden" name="do" value="delete"><input type="hidden" name="id" value="<?php echo esc_attr( $cur['id'] ); ?>"><button class="btn link"><?php esc_html_e( 'Delete supplier', 'product-glide' ); ?></button></form><?php endif; ?>
 		</div>
 		<?php endif; ?>
 		<script>
-		document.querySelectorAll('.pgs .sup').forEach(function(card){
-			card.querySelectorAll('.tab').forEach(function(t){
-				t.addEventListener('click',function(){
-					card.querySelectorAll('.tab').forEach(function(x){x.classList.toggle('on',x===t);});
-					card.querySelectorAll('.pane').forEach(function(p){p.classList.toggle('on',p.dataset.pane===t.dataset.pane);});
-				});
-			});
+		document.querySelectorAll('.pgs [data-entry]').forEach(function(f){
+			function sync(){var pay=f.querySelector('input[name=kind]:checked').value==='payment';
+				f.querySelectorAll('[data-books]').forEach(function(x){x.style.display=pay?'none':'';x.required=!pay&&x.name!=='unit_cost';});
+				f.querySelectorAll('[data-pay]').forEach(function(x){x.style.display=pay?'':'none';x.required=pay;});}
+			f.querySelectorAll('input[name=kind]').forEach(function(r){r.addEventListener('change',sync);});sync();
 		});
+		document.querySelectorAll('.pgs [data-more]').forEach(function(b){b.addEventListener('click',function(){var l=b.closest('.sup').querySelector('[data-ledger]');l.classList.toggle('showall');b.textContent=l.classList.contains('showall')?'Show fewer':'Show all entries';});});
 		</script>
 		</div>
 		<?php

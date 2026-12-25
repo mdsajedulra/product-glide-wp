@@ -80,6 +80,8 @@ class PG_App_API {
 		$r( 'payments/(?P<id>[a-z0-9]+)', 'DELETE', 'payment_delete', 'shop' );
 		$r( 'suppliers/(?P<id>[a-z0-9]+)/receipts', 'POST', 'supplier_receive', 'shop' );
 		$r( 'receipts/(?P<id>[a-z0-9]+)', 'DELETE', 'receipt_delete', 'shop' );
+		$r( 'suppliers/(?P<id>[a-z0-9]+)/ledger', 'GET', 'supplier_ledger', 'shop' );
+		$r( 'ledgers', 'GET', 'ledgers', 'shop' );
 
 		$r( 'settings', 'GET', 'settings', 'shop' );
 		$r( 'settings/(?P<group>[a-z0-9_-]+)', 'POST', 'settings_save', 'shop' );
@@ -805,11 +807,33 @@ class PG_App_API {
 	}
 
 	public static function supplier_receive( WP_REST_Request $req ) {
-		$row = PG_Suppliers::add_receipt( (string) $req['id'], $req->get_param( 'product' ), $req->get_param( 'qty' ), $req->get_param( 'unit_cost' ), (string) $req->get_param( 'date' ), (string) $req->get_param( 'note' ) );
+		$row = PG_Suppliers::add_receipt( (string) $req['id'], $req->get_param( 'product' ), $req->get_param( 'qty' ), $req->get_param( 'unit_cost' ), (string) $req->get_param( 'date' ), (string) $req->get_param( 'note' ), 'return' === $req->get_param( 'type' ) ? 'return' : 'in' );
 		if ( is_wp_error( $row ) ) {
 			return new WP_Error( $row->get_error_code(), $row->get_error_message(), array( 'status' => 400 ) );
 		}
-		return array( 'message' => __( 'Delivery saved.', 'product-glide' ), 'receipt' => $row );
+		return array( 'message' => 'return' === $row['type'] ? __( 'Return saved.', 'product-glide' ) : __( 'Books in saved.', 'product-glide' ), 'receipt' => $row );
+	}
+
+	public static function supplier_ledger( WP_REST_Request $req ) {
+		$l = PG_Suppliers::ledger( (string) $req['id'] );
+		return $l ? $l : new WP_Error( 'pg_supplier', __( 'Supplier not found.', 'product-glide' ), array( 'status' => 404 ) );
+	}
+
+	/** Every supplier's running account (the app's Suppliers screen). */
+	public static function ledgers() {
+		$out = array();
+		foreach ( PG_Suppliers::all() as $id => $s ) {
+			$l          = PG_Suppliers::ledger( $id );
+			$l['lines'] = array_slice( $l['lines'], 0, 60 );
+			$l['books'] = array_map(
+				function ( $pid ) {
+					return array( 'id' => (int) $pid, 'name' => get_the_title( $pid ) );
+				},
+				PG_Suppliers::product_ids( $id )
+			);
+			$out[]      = $l;
+		}
+		return array( 'suppliers' => $out, 'total' => round( array_sum( wp_list_pluck( $out, 'due' ) ), 2 ) );
 	}
 
 	public static function receipt_delete( WP_REST_Request $req ) {
