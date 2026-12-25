@@ -54,6 +54,8 @@ class PG_Suppliers {
 			'name'    => $name,
 			'phone'   => isset( $in['phone'] ) ? sanitize_text_field( $in['phone'] ) : '',
 			'note'    => isset( $in['note'] ) ? sanitize_textarea_field( $in['note'] ) : '',
+			'start'   => isset( $in['start'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $in['start'] ) ? (string) $in['start'] : ( isset( $all[ $id ]['start'] ) ? $all[ $id ]['start'] : wp_date( 'Y-m-d', null, PG_Helpers::tz() ) ),
+			'opening' => isset( $in['opening'] ) && '' !== $in['opening'] ? round( (float) $in['opening'], 2 ) : ( isset( $all[ $id ]['opening'] ) ? (float) $all[ $id ]['opening'] : 0.0 ),
 			'created' => isset( $all[ $id ]['created'] ) ? $all[ $id ]['created'] : time(),
 		);
 		update_option( self::OPT, $all, false );
@@ -211,19 +213,12 @@ class PG_Suppliers {
 	}
 
 	/**
-	 * Split an order line into supplier rows: array of array( product_id, qty, sales ).
-	 * A combo line becomes its components; its sales are shared by component cost (or evenly).
+	 * Split sold units of a product into supplier rows: array of array( product_id, qty, sales ).
+	 * A combo (with no supplier of its own) becomes its components; sales are shared by component cost.
 	 */
-	private static function line_parts( WC_Order_Item_Product $item ) {
-		$qty   = (int) $item->get_quantity();
-		$sales = (float) $item->get_total();
-		$pid   = (int) ( $item->get_variation_id() ? $item->get_variation_id() : $item->get_product_id() );
-		$spec  = $item->get_meta( '_pg_combo_spec' );
-		if ( ! is_array( $spec ) || ! $spec ) {
-			$product = $item->get_product();
-			$spec    = $product && class_exists( 'PG_Combo' ) && PG_Combo::is_combo( $product ) ? PG_Combo::components( $product ) : array();
-		}
-		if ( ! is_array( $spec ) || ! $spec || '' !== self::of_product( $pid ) ) {
+	private static function split( $pid, $qty, $sales ) {
+		$spec = '' === self::of_product( $pid ) && class_exists( 'PG_Combo' ) ? PG_Combo::components( $pid ) : array();
+		if ( ! $spec ) {
 			return array( array( $pid, $qty, $sales ) );
 		}
 		$weights = array();
@@ -237,6 +232,55 @@ class PG_Suppliers {
 		foreach ( $spec as $cid => $per ) {
 			$share = $wsum > 0 ? $weights[ $cid ] / $wsum : 1 / $n;
 			$out[] = array( (int) $cid, $qty * max( 1, (int) $per ), $sales * $share );
+		}
+		return $out;
+	}
+
+	/**
+	 * Units sold per product (variation if any) in orders with these statuses, optionally between
+	 * two UTC datetimes. One query; works with HPOS and legacy order storage.
+	 * Returns product_id => array( qty, sales, orders ).
+	 */
+	private static function sold( array $statuses, $start = '', $end = '' ) {
+		global $wpdb;
+		$st  = array_map(
+			function ( $x ) {
+				return 'wc-' . sanitize_key( $x );
+			},
+			$statuses
+		);
+		$in  = implode( ',', array_fill( 0, count( $st ), '%s' ) );
+		$oi  = $wpdb->prefix . 'woocommerce_order_items';
+		$oim = $wpdb->prefix . 'woocommerce_order_itemmeta';
+		if ( PG_Helpers::hpos() ) {
+			$ot   = $wpdb->prefix . 'wc_orders';
+			$join = "JOIN {$ot} o ON o.id = i.order_id AND o.type = 'shop_order' AND o.status IN ({$in})";
+			$date = $start ? ' AND o.date_created_gmt >= %s AND o.date_created_gmt < %s' : '';
+		} else {
+			$join = "JOIN {$wpdb->posts} o ON o.ID = i.order_id AND o.post_type = 'shop_order' AND o.post_status IN ({$in})";
+			$date = $start ? ' AND o.post_date_gmt >= %s AND o.post_date_gmt < %s' : '';
+		}
+		$args = $st;
+		if ( $start ) {
+			$args[] = $start;
+			$args[] = $end;
+		}
+		$sql  = "SELECT IF( CAST(v.meta_value AS UNSIGNED) > 0, CAST(v.meta_value AS UNSIGNED), CAST(p.meta_value AS UNSIGNED) ) AS pid,
+				SUM( CAST(q.meta_value AS DECIMAL(12,2)) ) AS qty, SUM( CAST(t.meta_value AS DECIMAL(14,2)) ) AS sales, COUNT( DISTINCT i.order_id ) AS orders
+			FROM {$oi} i {$join}
+			JOIN {$oim} p ON p.order_item_id = i.order_item_id AND p.meta_key = '_product_id'
+			LEFT JOIN {$oim} v ON v.order_item_id = i.order_item_id AND v.meta_key = '_variation_id'
+			LEFT JOIN {$oim} q ON q.order_item_id = i.order_item_id AND q.meta_key = '_qty'
+			LEFT JOIN {$oim} t ON t.order_item_id = i.order_item_id AND t.meta_key = '_line_total'
+			WHERE i.order_item_type = 'line_item'{$date}
+			GROUP BY pid";
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A ); // phpcs:ignore WordPress.DB
+		$out  = array();
+		foreach ( (array) $rows as $r ) {
+			$pid = (int) $r['pid'];
+			if ( $pid ) {
+				$out[ $pid ] = array( 'qty' => (int) round( (float) $r['qty'] ), 'sales' => (float) $r['sales'], 'orders' => (int) $r['orders'] );
+			}
 		}
 		return $out;
 	}
@@ -261,6 +305,8 @@ class PG_Suppliers {
 				'paid_all' => 0.0,
 				'owed_all' => 0.0,
 				'due'      => 0.0,
+				'opening'  => 0.0,
+				'start'    => '',
 				'products' => array(),
 			);
 		};
@@ -277,71 +323,61 @@ class PG_Suppliers {
 			return $cost_cache[ $pid ];
 		};
 
-		// Range (for the period) and all time (for the balance), in one pass per window.
-		foreach ( array( 'range', 'all' ) as $window ) {
-			$page = 1;
-			do {
-				$args = array(
-					'type'     => 'shop_order',
-					'status'   => $statuses,
-					'limit'    => 200,
-					'paged'    => $page,
-					'return'   => 'objects',
-					'orderby'  => 'ID',
-					'order'    => 'ASC',
-				);
-				if ( 'range' === $window ) {
-					$args['date_created'] = strtotime( $start . ' UTC' ) . '...' . ( strtotime( $end . ' UTC' ) - 1 );
-				}
-				$orders = wc_get_orders( $args );
-				foreach ( $orders as $o ) {
-					$seen = array();
-					foreach ( $o->get_items() as $item ) {
-						if ( ! $item instanceof WC_Order_Item_Product ) {
-							continue;
-						}
-						foreach ( self::line_parts( $item ) as $part ) {
-							list( $pid, $qty, $sales ) = $part;
-							$sid = self::of_product( $pid );
-							$key = '' !== $sid && isset( $rows[ $sid ] ) ? $sid : '_none';
-							if ( '' !== $supplier_filter && $key !== $supplier_filter ) {
-								continue;
-							}
-							$cost = $cost_of( $pid ) * $qty;
-							if ( 'all' === $window ) {
-								$rows[ $key ]['owed_all'] += $cost;
-								continue;
-							}
-							$rows[ $key ]['qty']   += $qty;
-							$rows[ $key ]['sales'] += $sales;
-							$rows[ $key ]['cost']  += $cost;
-							$seen[ $key ]           = 1;
-							if ( ! isset( $rows[ $key ]['products'][ $pid ] ) ) {
-								$rows[ $key ]['products'][ $pid ] = array(
-									'id'    => $pid,
-									'name'  => get_the_title( $pid ),
-									'qty'   => 0,
-									'sales' => 0.0,
-									'cost'  => 0.0,
-									'unit_cost' => $cost_of( $pid ),
-								);
-							}
-							$rows[ $key ]['products'][ $pid ]['qty']   += $qty;
-							$rows[ $key ]['products'][ $pid ]['sales'] += $sales;
-							$rows[ $key ]['products'][ $pid ]['cost']  += $cost;
-						}
+		// Range (for the period) and all time (for the balance): one SQL sum per product each.
+		$windows = array( 'range' => array( self::sold( $statuses, $start, $end ), null ) );
+		foreach ( array_unique( wp_list_pluck( self::all(), 'start' ) ) as $sd ) {
+			if ( $sd ) {
+				list( $ss ) = PG_Helpers::bd_day_bounds_utc( $sd );
+				$windows[ 'all_' . $sd ] = array( self::sold( $statuses, $ss, gmdate( 'Y-m-d H:i:s', time() + DAY_IN_SECONDS ) ), $sd );
+			}
+		}
+		foreach ( $windows as $window => $pack ) {
+			list( $sold, $since ) = $pack;
+			$window = null === $since ? 'range' : 'all';
+			foreach ( $sold as $pid => $agg ) {
+				foreach ( self::split( $pid, $agg['qty'], $agg['sales'] ) as $part ) {
+					list( $cid, $qty, $sales ) = $part;
+					$sid = self::of_product( $cid );
+					$key = '' !== $sid && isset( $rows[ $sid ] ) ? $sid : '_none';
+					if ( '' !== $supplier_filter && $key !== $supplier_filter ) {
+						continue;
 					}
-					foreach ( array_keys( $seen ) as $k ) {
-						$rows[ $k ]['orders']++;
+					$cost = $cost_of( $cid ) * $qty;
+					if ( 'all' === $window ) {
+						$sup = '_none' === $key ? null : self::get( $key );
+						if ( $sup && isset( $sup['start'] ) && $sup['start'] === $since ) {
+							$rows[ $key ]['owed_all'] += $cost;
+						}
+						continue;
 					}
+					$rows[ $key ]['qty']   += $qty;
+					$rows[ $key ]['sales'] += $sales;
+					$rows[ $key ]['cost']  += $cost;
+					$rows[ $key ]['orders'] += $agg['orders'];
+					if ( ! isset( $rows[ $key ]['products'][ $cid ] ) ) {
+						$rows[ $key ]['products'][ $cid ] = array(
+							'id'        => $cid,
+							'name'      => get_the_title( $cid ),
+							'qty'       => 0,
+							'sales'     => 0.0,
+							'cost'      => 0.0,
+							'unit_cost' => $cost_of( $cid ),
+						);
+					}
+					$rows[ $key ]['products'][ $cid ]['qty']   += $qty;
+					$rows[ $key ]['products'][ $cid ]['sales'] += $sales;
+					$rows[ $key ]['products'][ $cid ]['cost']  += $cost;
 				}
-				$page++;
-			} while ( count( $orders ) === 200 && $page < 100 );
+			}
 		}
 
 		foreach ( self::payments() as $p ) {
 			$k = isset( $rows[ $p['supplier'] ] ) ? $p['supplier'] : null;
 			if ( ! $k ) {
+				continue;
+			}
+			$sup = self::get( $k );
+			if ( $sup && ! empty( $sup['start'] ) && $p['date'] < $sup['start'] ) {
 				continue;
 			}
 			$rows[ $k ]['paid_all'] += (float) $p['amount'];
@@ -352,7 +388,10 @@ class PG_Suppliers {
 
 		$out = array();
 		foreach ( $rows as $k => $r ) {
-			$r['due']      = round( $r['owed_all'] - $r['paid_all'], 2 );
+			$sup           = '_none' === $k ? null : self::get( $k );
+			$r['opening']  = $sup && isset( $sup['opening'] ) ? (float) $sup['opening'] : 0.0;
+			$r['start']    = $sup && isset( $sup['start'] ) ? $sup['start'] : '';
+			$r['due']      = round( $r['opening'] + $r['owed_all'] - $r['paid_all'], 2 );
 			$r['sales']    = round( $r['sales'], 2 );
 			$r['cost']     = round( $r['cost'], 2 );
 			$r['owed_all'] = round( $r['owed_all'], 2 );
@@ -417,7 +456,7 @@ class PG_Suppliers {
 			}
 		}
 		if ( 'save' === $do ) {
-			$s = self::save( array( 'id' => isset( $in['id'] ) ? $in['id'] : '', 'name' => isset( $in['name'] ) ? $in['name'] : '', 'phone' => isset( $in['phone'] ) ? $in['phone'] : '', 'note' => isset( $in['note'] ) ? $in['note'] : '' ) );
+			$s = self::save( array( 'id' => isset( $in['id'] ) ? $in['id'] : '', 'name' => isset( $in['name'] ) ? $in['name'] : '', 'phone' => isset( $in['phone'] ) ? $in['phone'] : '', 'note' => isset( $in['note'] ) ? $in['note'] : '', 'start' => isset( $in['start'] ) ? $in['start'] : '', 'opening' => isset( $in['opening'] ) ? $in['opening'] : '' ) );
 			if ( is_wp_error( $s ) ) {
 				self::back( array_merge( $keep, array( 'msg' => 'name' ) ) );
 			}
@@ -503,13 +542,12 @@ class PG_Suppliers {
 				<div class="card2">
 					<h3><?php echo esc_html( $r['name'] ); ?></h3>
 					<div class="muted"><?php echo esc_html( $s['phone'] ); ?></div>
-					<div class="due <?php echo $r['due'] > 0 ? 'pos' : 'zero'; ?>"><?php echo self::money( $r['due'] ); // phpcs:ignore ?> <span class="muted" style="font-size:13px;font-weight:400"><?php esc_html_e( 'due now (all time)', 'product-glide' ); ?></span></div>
+					<div class="due <?php echo $r['due'] > 0 ? 'pos' : 'zero'; ?>"><?php echo self::money( $r['due'] ); // phpcs:ignore ?> <span class="muted" style="font-size:13px;font-weight:400"><?php echo esc_html( sprintf( /* translators: date */ __( 'due now (since %s)', 'product-glide' ), $r['start'] ) ); ?></span></div>
 					<div class="stat"><span><?php esc_html_e( 'Books sold in this period', 'product-glide' ); ?></span><b><?php echo esc_html( number_format_i18n( $r['qty'] ) ); ?></b></div>
-					<div class="stat"><span><?php esc_html_e( 'Orders', 'product-glide' ); ?></span><b><?php echo esc_html( number_format_i18n( $r['orders'] ) ); ?></b></div>
-					<div class="stat"><span><?php esc_html_e( 'Sales', 'product-glide' ); ?></span><b><?php echo self::money( $r['sales'] ); // phpcs:ignore ?></b></div>
+										<div class="stat"><span><?php esc_html_e( 'Sales', 'product-glide' ); ?></span><b><?php echo self::money( $r['sales'] ); // phpcs:ignore ?></b></div>
 					<div class="stat"><span><?php esc_html_e( 'Cost (owed for this period)', 'product-glide' ); ?></span><b><?php echo self::money( $r['cost'] ); // phpcs:ignore ?></b></div>
 					<div class="stat"><span><?php esc_html_e( 'Paid in this period', 'product-glide' ); ?></span><b><?php echo self::money( $r['paid'] ); // phpcs:ignore ?></b></div>
-					<div class="stat"><span class="muted"><?php esc_html_e( 'All time: owed / paid', 'product-glide' ); ?></span><span class="muted"><?php echo self::money( $r['owed_all'] ); // phpcs:ignore ?> / <?php echo self::money( $r['paid_all'] ); // phpcs:ignore ?></span></div>
+					<div class="stat"><span class="muted"><?php esc_html_e( 'Since start: owed / paid', 'product-glide' ); ?></span><span class="muted"><?php echo self::money( $r['owed_all'] ); // phpcs:ignore ?> / <?php echo self::money( $r['paid_all'] ); // phpcs:ignore ?></span></div>
 					<?php if ( $r['products'] ) : ?>
 					<details><summary><?php esc_html_e( 'Books in this period', 'product-glide' ); ?></summary>
 						<table class="widefat striped small"><thead><tr><th><?php esc_html_e( 'Book', 'product-glide' ); ?></th><th><?php esc_html_e( 'Qty', 'product-glide' ); ?></th><th><?php esc_html_e( 'Cost', 'product-glide' ); ?></th></tr></thead><tbody>
@@ -553,7 +591,7 @@ class PG_Suppliers {
 			<?php endif; ?>
 			</div>
 
-			<?php $cur = $edit && isset( $all[ $edit ] ) ? $all[ $edit ] : array( 'id' => '', 'name' => '', 'phone' => '', 'note' => '' ); $mine = $cur['id'] ? array_map( 'intval', self::product_ids( $cur['id'] ) ) : array(); ?>
+			<?php $cur = $edit && isset( $all[ $edit ] ) ? $all[ $edit ] : array( 'id' => '', 'name' => '', 'phone' => '', 'note' => '', 'start' => wp_date( 'Y-m-d', null, $tz ), 'opening' => 0 ); $mine = $cur['id'] ? array_map( 'intval', self::product_ids( $cur['id'] ) ) : array(); ?>
 			<div class="card2" id="pg-sup-form" style="max-width:560px">
 				<h3><?php echo $cur['id'] ? esc_html__( 'Edit supplier', 'product-glide' ) : esc_html__( 'Add a supplier', 'product-glide' ); ?></h3>
 				<form method="post" action="<?php echo $post; // phpcs:ignore ?>">
@@ -562,6 +600,9 @@ class PG_Suppliers {
 					<input type="hidden" name="from" value="<?php echo esc_attr( $from ); ?>"><input type="hidden" name="to" value="<?php echo esc_attr( $to ); ?>">
 					<p><label><?php esc_html_e( 'Name', 'product-glide' ); ?><br><input type="text" name="name" value="<?php echo esc_attr( $cur['name'] ); ?>" class="regular-text" required></label></p>
 					<p><label><?php esc_html_e( 'Phone', 'product-glide' ); ?><br><input type="text" name="phone" value="<?php echo esc_attr( $cur['phone'] ); ?>" class="regular-text"></label></p>
+					<p><label><?php esc_html_e( 'Account starts on', 'product-glide' ); ?><br><input type="date" name="start" value="<?php echo esc_attr( isset( $cur['start'] ) ? $cur['start'] : '' ); ?>"></label>
+					<label style="margin-left:12px"><?php esc_html_e( 'Due on that day (opening balance)', 'product-glide' ); ?><br><input type="number" step="0.01" name="opening" value="<?php echo esc_attr( isset( $cur['opening'] ) ? $cur['opening'] : 0 ); ?>" style="width:140px"></label></p>
+					<p class="muted"><?php esc_html_e( 'Books sold from the start date on are added to what you owe. Sales before it are not counted; put any older due as the opening balance.', 'product-glide' ); ?></p>
 					<p><label><?php esc_html_e( 'Note', 'product-glide' ); ?><br><textarea name="note" rows="2" class="large-text"><?php echo esc_textarea( $cur['note'] ); ?></textarea></label></p>
 					<p><b><?php esc_html_e( 'Books from this supplier', 'product-glide' ); ?></b></p>
 					<div class="plist">
