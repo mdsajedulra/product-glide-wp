@@ -78,6 +78,8 @@ class PG_App_API {
 		$r( 'suppliers/report', 'GET', 'supplier_report', 'shop' );
 		$r( 'suppliers/(?P<id>[a-z0-9]+)/payments', 'POST', 'supplier_pay', 'shop' );
 		$r( 'payments/(?P<id>[a-z0-9]+)', 'DELETE', 'payment_delete', 'shop' );
+		$r( 'suppliers/(?P<id>[a-z0-9]+)/receipts', 'POST', 'supplier_receive', 'shop' );
+		$r( 'receipts/(?P<id>[a-z0-9]+)', 'DELETE', 'receipt_delete', 'shop' );
 
 		$r( 'settings', 'GET', 'settings', 'shop' );
 		$r( 'settings/(?P<group>[a-z0-9_-]+)', 'POST', 'settings_save', 'shop' );
@@ -752,6 +754,7 @@ class PG_App_API {
 				PG_Suppliers::product_ids( $s['id'] )
 			);
 			$s['payments'] = array_slice( PG_Suppliers::payments( $s['id'] ), 0, 50 );
+			$s['receipts'] = array_slice( PG_Suppliers::receipts( $s['id'] ), 0, 50 );
 			$out[]         = $s;
 		}
 		return array( 'suppliers' => $out );
@@ -799,6 +802,18 @@ class PG_App_API {
 			return new WP_Error( $row->get_error_code(), $row->get_error_message(), array( 'status' => 400 ) );
 		}
 		return array( 'message' => __( 'Payment saved.', 'product-glide' ), 'payment' => $row );
+	}
+
+	public static function supplier_receive( WP_REST_Request $req ) {
+		$row = PG_Suppliers::add_receipt( (string) $req['id'], $req->get_param( 'product' ), $req->get_param( 'qty' ), $req->get_param( 'unit_cost' ), (string) $req->get_param( 'date' ), (string) $req->get_param( 'note' ) );
+		if ( is_wp_error( $row ) ) {
+			return new WP_Error( $row->get_error_code(), $row->get_error_message(), array( 'status' => 400 ) );
+		}
+		return array( 'message' => __( 'Delivery saved.', 'product-glide' ), 'receipt' => $row );
+	}
+
+	public static function receipt_delete( WP_REST_Request $req ) {
+		return array( 'ok' => PG_Suppliers::delete_receipt( (string) $req['id'] ) );
 	}
 
 	public static function payment_delete( WP_REST_Request $req ) {
