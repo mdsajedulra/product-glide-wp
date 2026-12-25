@@ -60,6 +60,8 @@ require_once PG_DIR . 'includes/class-pg-admin.php';
 require_once PG_DIR . 'includes/class-pg-app.php';
 require_once PG_DIR . 'includes/class-pg-team.php';
 require_once PG_DIR . 'includes/class-pg-leads.php';
+require_once PG_DIR . 'includes/class-pg-suppliers.php';
+require_once PG_DIR . 'includes/class-pg-app-api.php';
 require_once PG_DIR . 'includes/class-pg-guard.php';
 require_once PG_DIR . 'includes/class-pg-updater.php';
 
@@ -138,6 +140,8 @@ add_action(
 		PG_Settings::init();
 		PG_Admin::init();
 		PG_Team::init();
+		PG_Suppliers::init();
+		PG_App_API::init();
 		PG_Leads::init();
 		PG_Guard::init();
 	},

@@ -287,13 +287,32 @@ class PG_Orders {
 
 	public static function ajax_list() {
 		PG_Helpers::guard_ajax();
-		$status   = sanitize_key( PG_Helpers::post( 'status', 'all' ) );
-		$q        = trim( PG_Helpers::post( 'q', '' ) );
-		$page     = max( 1, PG_Helpers::post_int( 'page', 1 ) );
-		$per_page = PG_Helpers::post_int( 'per_page', 25 );
+		wp_send_json_success(
+			self::list_data(
+				array(
+					'status'   => PG_Helpers::post( 'status', 'all' ),
+					'q'        => PG_Helpers::post( 'q', '' ),
+					'page'     => PG_Helpers::post_int( 'page', 1 ),
+					'per_page' => PG_Helpers::post_int( 'per_page', 25 ),
+					'zone'     => self::posted_zone(),
+				)
+			)
+		);
+	}
+
+	/**
+	 * One page of the order list (used by the dashboard and the mobile app).
+	 * $args: status, q, page, per_page (10|25|50), zone (inside|suburb|outside|'').
+	 */
+	public static function list_data( array $args ) {
+		$status   = sanitize_key( isset( $args['status'] ) ? $args['status'] : 'all' );
+		$status   = '' === $status ? 'all' : $status;
+		$q        = trim( (string) ( isset( $args['q'] ) ? $args['q'] : '' ) );
+		$page     = max( 1, (int) ( isset( $args['page'] ) ? $args['page'] : 1 ) );
+		$per_page = (int) ( isset( $args['per_page'] ) ? $args['per_page'] : 25 );
 		$per_page = in_array( $per_page, array( 10, 25, 50 ), true ) ? $per_page : 25;
 		$area_on  = class_exists( 'PG_Area' ) && PG_Area::enabled();
-		$zone     = self::posted_zone();
+		$zone     = $area_on && ! empty( $args['zone'] ) ? PG_Area::valid( $args['zone'] ) : '';
 		if ( $area_on ) {
 			PG_Area::fill_missing();
 		}
@@ -396,15 +415,13 @@ class PG_Orders {
 		if ( $area_on ) {
 			$counts['_areas'] = self::area_counts( $status );
 		}
-		wp_send_json_success(
-			array(
-				'orders'   => $out,
-				'total'    => $total,
-				'pages'    => max( 1, (int) ceil( $total / $per_page ) ),
-				'page'     => $page,
-				'counts'   => $counts,
-				'kpis'     => PG_Steadfast::kpis(),
-			)
+		return array(
+			'orders'   => $out,
+			'total'    => $total,
+			'pages'    => max( 1, (int) ceil( $total / $per_page ) ),
+			'page'     => $page,
+			'counts'   => $counts,
+			'kpis'     => PG_Steadfast::kpis(),
 		);
 	}
 

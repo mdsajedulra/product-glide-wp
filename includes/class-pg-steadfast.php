@@ -202,50 +202,56 @@ class PG_Steadfast {
 		if ( ! $order ) {
 			wp_send_json_error( array( 'message' => __( 'Order not found', 'product-glide' ) ) );
 		}
-		$courier = sanitize_key( PG_Helpers::post( 'courier', 'steadfast' ) );
+		$res = self::send_order(
+			$order,
+			sanitize_key( PG_Helpers::post( 'courier', 'steadfast' ) ),
+			isset( $_POST['cod_amount'] ) && '' !== $_POST['cod_amount'] ? (float) $_POST['cod_amount'] : '', // phpcs:ignore
+			PG_Helpers::post_textarea( 'note', '' )
+		);
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/**
+	 * Send one order to a courier (Steadfast or Carrybee). Used by the dashboard and the mobile app.
+	 * Returns array( message, order ) or WP_Error.
+	 */
+	public static function send_order( WC_Order $order, $courier = 'steadfast', $cod = '', $note = '' ) {
+		$courier  = 'carrybee' === $courier ? 'carrybee' : 'steadfast';
 		$existing = self::active( $order->get_id() );
 		if ( $existing && 'cancelled' !== $existing->courier_status ) {
-			wp_send_json_error( array( 'message' => sprintf( /* translators: 1 courier 2 cid */ __( 'Already booked with %1$s (CID %2$s). Void it first to resend.', 'product-glide' ), PG_Courier::label( $existing->provider ), $existing->consignment_id ) ) );
+			return new WP_Error( 'pg_booked', sprintf( /* translators: 1 courier 2 cid */ __( 'Already booked with %1$s (CID %2$s). Void it first to resend.', 'product-glide' ), PG_Courier::label( $existing->provider ), $existing->consignment_id ) );
 		}
+		$over = array(
+			'cod_amount' => '' === $cod || null === $cod ? '' : (float) $cod,
+			'note'       => (string) $note,
+		);
 		if ( 'carrybee' === $courier ) {
-			$c = PG_Courier::book(
-				$order,
-				'carrybee',
-				array(
-					'cod_amount' => isset( $_POST['cod_amount'] ) && '' !== $_POST['cod_amount'] ? (float) $_POST['cod_amount'] : '', // phpcs:ignore
-					'note'       => PG_Helpers::post_textarea( 'note', '' ),
-				)
-			);
+			$c = PG_Courier::book( $order, 'carrybee', $over );
 			if ( is_wp_error( $c ) ) {
-				wp_send_json_error( array( 'message' => $c->get_error_message() ) );
+				return $c;
 			}
-			wp_send_json_success(
-				array(
-					'message' => sprintf( /* translators: cid */ __( 'Booked with Carrybee! CID %s', 'product-glide' ), $c['consignment_id'] ),
-					'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
-				)
+			return array(
+				'message' => sprintf( /* translators: cid */ __( 'Booked with Carrybee! CID %s', 'product-glide' ), $c['consignment_id'] ),
+				'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
 			);
 		}
 		if ( ! PG_Courier::ready( 'steadfast' ) ) {
-			wp_send_json_error( array( 'message' => PG_Courier::enabled( 'steadfast' ) ? __( 'Steadfast API keys are not set (Settings → Steadfast).', 'product-glide' ) : __( 'Steadfast is turned off (Settings → General → Couriers).', 'product-glide' ) ) );
+			return new WP_Error( 'pg_sf_off', PG_Courier::enabled( 'steadfast' ) ? __( 'Steadfast API keys are not set (Settings → Steadfast).', 'product-glide' ) : __( 'Steadfast is turned off (Settings → General → Couriers).', 'product-glide' ) );
 		}
 		if ( $existing ) {
 			// Previous parcel was cancelled by courier: archive it and resend with a new suffix.
 			self::archive_and_bump( $order, $existing );
 		}
-		$over = array(
-			'cod_amount' => isset( $_POST['cod_amount'] ) && '' !== $_POST['cod_amount'] ? (float) $_POST['cod_amount'] : '', // phpcs:ignore
-			'note'       => PG_Helpers::post_textarea( 'note', '' ),
-		);
 		$c = self::book( $order, $over );
 		if ( is_wp_error( $c ) ) {
-			wp_send_json_error( array( 'message' => $c->get_error_message() ) );
+			return $c;
 		}
-		wp_send_json_success(
-			array(
-				'message' => sprintf( /* translators: tracking */ __( 'Booked! Tracking %s', 'product-glide' ), $c['tracking_code'] ),
-				'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
-			)
+		return array(
+			'message' => sprintf( /* translators: tracking */ __( 'Booked! Tracking %s', 'product-glide' ), $c['tracking_code'] ),
+			'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
 		);
 	}
 
