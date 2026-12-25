@@ -916,7 +916,7 @@ class PG_Suppliers {
 				</div>
 			</form>
 
-			<?php $st = array_filter( $L['stock'], function ( $b ) { return $b['in'] || $b['sold'] || $b['returned']; } ); if ( $st ) : ?>
+			<?php $st = array_filter( $L['stock'], function ( $b ) { return $b['in'] || $b['returned']; } ); if ( $st ) : ?>
 			<div class="stock">
 				<?php foreach ( $st as $b ) : ?>
 					<span title="<?php echo esc_attr( sprintf( 'In %d · returned %d · sold %d', $b['in'], $b['returned'], $b['sold'] ) ); ?>"><?php echo esc_html( $b['name'] ); ?> — <b><?php echo esc_html( sprintf( /* translators: n */ __( '%d in hand', 'product-glide' ), $b['left'] ) ); ?></b> <span class="sub">(<?php echo esc_html( sprintf( '%d in, %d sold%s', $b['in'], $b['sold'], $b['returned'] ? ', ' . $b['returned'] . ' returned' : '' ) ); ?>)</span></span>
