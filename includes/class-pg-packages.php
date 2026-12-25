@@ -52,12 +52,28 @@ class PG_Packages {
 	 */
 	public static function ajax_search() {
 		PG_Helpers::guard_ajax();
-		$q        = trim( PG_Helpers::post( 'q' ) );
-		$page     = max( 1, PG_Helpers::post_int( 'page' ) );
-		$per_page = PG_Helpers::post_int( 'per_page' );
+		wp_send_json_success(
+			self::search(
+				array(
+					'q'        => PG_Helpers::post( 'q' ),
+					'page'     => PG_Helpers::post_int( 'page' ),
+					'per_page' => PG_Helpers::post_int( 'per_page' ),
+					'cat'      => PG_Helpers::post_int( 'cat' ),
+					'sort'     => PG_Helpers::post( 'sort' ),
+					'cats'     => PG_Helpers::post( 'cats' ),
+				)
+			)
+		);
+	}
+
+	/** Product search for the order forms (web and app). */
+	public static function search( array $a ) {
+		$q        = trim( sanitize_text_field( isset( $a['q'] ) ? (string) $a['q'] : '' ) );
+		$page     = max( 1, isset( $a['page'] ) ? (int) $a['page'] : 1 );
+		$per_page = isset( $a['per_page'] ) ? (int) $a['per_page'] : 0;
 		$per_page = $per_page ? min( 60, max( 6, $per_page ) ) : 30;
-		$cat      = PG_Helpers::post_int( 'cat' );
-		$sort     = sanitize_key( PG_Helpers::post( 'sort' ) );
+		$cat      = isset( $a['cat'] ) ? absint( $a['cat'] ) : 0;
+		$sort     = sanitize_key( isset( $a['sort'] ) ? (string) $a['sort'] : '' );
 
 		$args = array(
 			'status'   => array( 'publish', 'private', 'draft', 'pending' ),
@@ -138,7 +154,7 @@ class PG_Packages {
 			'pages'    => max( 1, (int) $res->max_num_pages ),
 			'page'     => $page,
 		);
-		if ( PG_Helpers::post( 'cats' ) ) {
+		if ( ! empty( $a['cats'] ) ) {
 			$terms = get_terms(
 				array(
 					'taxonomy'   => 'product_cat',
@@ -154,7 +170,7 @@ class PG_Packages {
 				}
 			}
 		}
-		wp_send_json_success( $data );
+		return $data;
 	}
 
 	/** Product image as a data: URI so it can be drawn on canvas without CORS issues. */
@@ -263,6 +279,10 @@ class PG_Packages {
 		if ( ! empty( $customer['email'] ) && is_email( $customer['email'] ) ) {
 			$order->set_billing_email( sanitize_email( $customer['email'] ) );
 		}
+		$alt = PG_Helpers::bd_phone( isset( $customer['alt_phone'] ) ? $customer['alt_phone'] : '' );
+		if ( $alt && $alt !== $phone ) {
+			$order->set_shipping_phone( $alt );
+		}
 		if ( (float) $delivery > 0 ) {
 			$ship = new WC_Order_Item_Shipping();
 			$ship->set_method_title( __( 'Delivery charge', 'product-glide' ) );
@@ -288,13 +308,15 @@ class PG_Packages {
 			$msg = sprintf( 'Created from Product Glide incomplete order #%s (customer did not finish checkout; confirmed by phone).', $label );
 		} elseif ( 'package' === $source ) {
 			$msg = sprintf( 'Created from Product Glide package%s. Package discount: %s', $label ? ' "' . $label . '"' : '', wc_format_decimal( $discount, 2 ) );
+		} elseif ( 'app' === $source ) {
+			$msg = 'Created in the Product Glide mobile app.';
 		} else {
 			$msg = 'Created from Product Glide screenshot/manual order creator.';
 		}
 		PG_Team::$quiet = true;
 		$order->update_status( 'processing', $msg, true );
 		PG_Team::$quiet = false;
-		PG_Team::log( $order->get_id(), 'created', 'lead' === $source ? 'Incomplete order #' . $label : ( 'package' === $source ? 'Package' . ( $label ? ' "' . $label . '"' : '' ) : ( 'ocr' === $source ? 'Screenshot / manual' : 'Product Glide' ) ) );
+		PG_Team::log( $order->get_id(), 'created', 'lead' === $source ? 'Incomplete order #' . $label : ( 'package' === $source ? 'Package' . ( $label ? ' "' . $label . '"' : '' ) : ( 'ocr' === $source ? 'Screenshot / manual' : ( 'app' === $source ? 'Mobile app' : 'Product Glide' ) ) ) );
 		return wc_get_order( $order->get_id() );
 	}
 

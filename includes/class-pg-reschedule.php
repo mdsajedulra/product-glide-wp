@@ -210,10 +210,19 @@ class PG_Reschedule {
 		if ( ! $order ) {
 			wp_send_json_error( array( 'message' => __( 'Order not found', 'product-glide' ) ) );
 		}
-		$date = sanitize_text_field( PG_Helpers::post( 'date' ) );
-		$time = sanitize_text_field( PG_Helpers::post( 'time', '10:00' ) );
+		$res = self::set_from( $order, PG_Helpers::post( 'date' ), PG_Helpers::post( 'time', '10:00' ), PG_Helpers::post( 'note' ) );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/** Reschedule from a date (Y-m-d) and time (H:i) in shop time. Returns array( message, order ) or WP_Error. */
+	public static function set_from( WC_Order $order, $date, $time = '10:00', $note = '' ) {
+		$date = sanitize_text_field( (string) $date );
+		$time = sanitize_text_field( (string) $time );
 		if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date ) ) {
-			wp_send_json_error( array( 'message' => __( 'Pick a date.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_rs_date', __( 'Pick a date.', 'product-glide' ) );
 		}
 		if ( ! preg_match( '/^([01]?\d|2[0-3]):[0-5]\d$/', $time ) ) {
 			$time = '10:00';
@@ -221,25 +230,23 @@ class PG_Reschedule {
 		try {
 			$dt = new DateTime( $date . ' ' . $time . ':00', PG_Helpers::tz() );
 		} catch ( Exception $e ) {
-			wp_send_json_error( array( 'message' => __( 'Invalid date.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_rs_date', __( 'Invalid date.', 'product-glide' ) );
 		}
 		$ts = $dt->getTimestamp();
 		if ( $ts < time() - 5 * MINUTE_IN_SECONDS ) {
-			wp_send_json_error( array( 'message' => __( 'That time has already passed. Pick a later date or time.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_rs_past', __( 'That time has already passed. Pick a later date or time.', 'product-glide' ) );
 		}
 		if ( $ts > time() + 120 * DAY_IN_SECONDS ) {
-			wp_send_json_error( array( 'message' => __( 'Pick a date within the next 120 days.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_rs_far', __( 'Pick a date within the next 120 days.', 'product-glide' ) );
 		}
 		$active = PG_Steadfast::active( $order->get_id() );
 		if ( $active && ! in_array( $active->courier_status, array( 'cancelled', 'voided' ), true ) ) {
-			wp_send_json_error( array( 'message' => __( 'This order is already with the courier. Cancel / void the parcel first.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_rs_courier', __( 'This order is already with the courier. Cancel / void the parcel first.', 'product-glide' ) );
 		}
-		self::schedule( $order, $ts, mb_substr( sanitize_text_field( PG_Helpers::post( 'note' ) ), 0, 200 ) );
-		wp_send_json_success(
-			array(
-				'message' => sprintf( /* translators: date */ __( 'Rescheduled to %s. You will get a reminder then.', 'product-glide' ), PG_Helpers::bd_time( $ts, 'd M, h:i A' ) ),
-				'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
-			)
+		self::schedule( $order, $ts, mb_substr( sanitize_text_field( (string) $note ), 0, 200 ) );
+		return array(
+			'message' => sprintf( /* translators: date */ __( 'Rescheduled to %s. You will get a reminder then.', 'product-glide' ), PG_Helpers::bd_time( $ts, 'd M, h:i A' ) ),
+			'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
 		);
 	}
 
@@ -295,17 +302,24 @@ class PG_Reschedule {
 	/** Follow-up done: move the order on (default back to Processing, ready to ship). */
 	public static function ajax_done() {
 		PG_Helpers::guard_ajax();
-		$order  = wc_get_order( PG_Helpers::post_int( 'order_id' ) );
-		$status = sanitize_key( PG_Helpers::post( 'status', 'processing' ) );
-		if ( ! $order || ! array_key_exists( 'wc-' . $status, wc_get_order_statuses() ) || self::STATUS === $status ) {
-			wp_send_json_error( array( 'message' => __( 'Invalid order or status.', 'product-glide' ) ) );
+		$order = wc_get_order( PG_Helpers::post_int( 'order_id' ) );
+		$res   = $order ? self::done( $order, PG_Helpers::post( 'status', 'processing' ) ) : new WP_Error( 'pg_rs', __( 'Invalid order or status.', 'product-glide' ) );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/** Follow-up done: move the order on. Returns array( message, order ) or WP_Error. */
+	public static function done( WC_Order $order, $status = 'processing' ) {
+		$status = sanitize_key( (string) $status );
+		if ( ! array_key_exists( 'wc-' . $status, wc_get_order_statuses() ) || self::STATUS === $status ) {
+			return new WP_Error( 'pg_rs', __( 'Invalid order or status.', 'product-glide' ) );
 		}
 		$order->update_status( $status, __( 'Follow-up done after reschedule.', 'product-glide' ), true );
-		wp_send_json_success(
-			array(
-				'message' => sprintf( /* translators: status */ __( 'Moved to %s.', 'product-glide' ), PG_Helpers::status_label( $status ) ),
-				'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
-			)
+		return array(
+			'message' => sprintf( /* translators: status */ __( 'Moved to %s.', 'product-glide' ), PG_Helpers::status_label( $status ) ),
+			'order'   => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ),
 		);
 	}
 }

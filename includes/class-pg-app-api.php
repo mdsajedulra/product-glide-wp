@@ -63,6 +63,15 @@ class PG_App_API {
 		$r( 'orders/(?P<id>\d+)/notes', 'POST', 'order_note' );
 		$r( 'orders/(?P<id>\d+)/courier', 'POST', 'order_courier' );
 		$r( 'orders/(?P<id>\d+)/history', 'GET', 'order_history' );
+		$r( 'orders', 'POST', 'order_create' );
+		$r( 'orders/(?P<id>\d+)/edit', 'POST', 'order_edit' );
+		$r( 'orders/(?P<id>\d+)/reschedule', 'POST', 'order_reschedule' );
+		$r( 'orders/(?P<id>\d+)/followup', 'POST', 'order_followup' );
+		$r( 'orders/(?P<id>\d+)/void', 'POST', 'order_void' );
+		$r( 'orders/(?P<id>\d+)/refresh', 'POST', 'order_refresh' );
+		$r( 'orders/(?P<id>\d+)/fraud', 'POST', 'order_fraud' );
+		$r( 'order-products', 'GET', 'order_products' );
+		$r( 'geo', 'GET', 'geo' );
 
 		$r( 'products', 'GET', 'products', 'shop' );
 		$r( 'products', 'POST', 'product_save', 'shop' );
@@ -295,6 +304,8 @@ class PG_App_API {
 				PG_Confirm::outcomes()
 			),
 			'quick_notes'     => array_values( PG_Orders::quick_notes() ),
+			'resched_reasons' => array_values( PG_Reschedule::reasons() ),
+			'geo'             => class_exists( 'PG_Address' ),
 			'wa_confirm_text' => (string) PG_Settings::get( 'app_wa_confirm', self::WA_CONFIRM ),
 			'version'         => PG_VERSION,
 		);
@@ -533,6 +544,158 @@ class PG_App_API {
 			}
 		}
 		return array( 'orders' => $out );
+	}
+
+	/** Turn an array( message, order ) / WP_Error answer of a shared helper into an app answer. */
+	private static function done( $res, $id ) {
+		if ( is_wp_error( $res ) ) {
+			$d = $res->get_error_data();
+			return new WP_Error( 'pg_app_' . $res->get_error_code(), $res->get_error_message(), array( 'status' => 400, 'can_force' => is_array( $d ) && ! empty( $d['can_force'] ) ) );
+		}
+		$out = array( 'message' => isset( $res['message'] ) ? $res['message'] : __( 'Saved.', 'product-glide' ), 'order' => self::card( $id ) );
+		if ( ! empty( $res['warning'] ) ) {
+			$out['warning'] = $res['warning'];
+		}
+		return $out;
+	}
+
+	/** Customer fields from the app's order form. */
+	private static function customer_in( $c ) {
+		$c   = is_array( $c ) ? $c : array();
+		$out = array();
+		foreach ( array( 'name', 'phone', 'alt_phone', 'address', 'city', 'email', 'district', 'thana', 'payment' ) as $k ) {
+			if ( array_key_exists( $k, $c ) ) {
+				$out[ $k ] = sanitize_text_field( (string) $c[ $k ] );
+			}
+		}
+		if ( array_key_exists( 'note', $c ) ) {
+			$out['note'] = sanitize_textarea_field( (string) $c['note'] );
+		}
+		return $out;
+	}
+
+	private static function items_in( $items ) {
+		$out = array();
+		foreach ( is_array( $items ) ? $items : array() as $it ) {
+			if ( ! is_array( $it ) ) {
+				continue;
+			}
+			$out[] = array(
+				'item_id'    => isset( $it['item_id'] ) ? absint( $it['item_id'] ) : 0,
+				'product_id' => isset( $it['product_id'] ) ? absint( $it['product_id'] ) : 0,
+				'qty'        => max( 1, isset( $it['qty'] ) ? absint( $it['qty'] ) : 1 ),
+				'price'      => isset( $it['price'] ) && '' !== $it['price'] ? max( 0, (float) $it['price'] ) : '',
+			);
+		}
+		return $out;
+	}
+
+	/** Edit customer, items, delivery charge, discount and note (same rules as the web editor). */
+	public static function order_edit( WP_REST_Request $req ) {
+		$o = self::get_order( $req );
+		if ( is_wp_error( $o ) ) {
+			return $o;
+		}
+		$items = self::items_in( $req->get_param( 'items' ) );
+		foreach ( $items as &$it ) {
+			if ( '' === $it['price'] ) {
+				$p           = $it['product_id'] ? wc_get_product( $it['product_id'] ) : null;
+				$it['price'] = $p ? (float) $p->get_price() : 0;
+			}
+		}
+		unset( $it );
+		$res = PG_Orders::save_order( $o, self::customer_in( $req->get_param( 'customer' ) ), $items, (float) $req->get_param( 'discount' ), (float) $req->get_param( 'delivery' ) );
+		return self::done( $res, $o->get_id() );
+	}
+
+	/** New order from the app (phone orders, Messenger orders). */
+	public static function order_create( WP_REST_Request $req ) {
+		$c = self::customer_in( $req->get_param( 'customer' ) );
+		if ( ! PG_Helpers::bd_phone( isset( $c['phone'] ) ? $c['phone'] : '' ) ) {
+			return new WP_Error( 'pg_app_phone', __( 'Enter a valid BD mobile number.', 'product-glide' ), array( 'status' => 400 ) );
+		}
+		$items = self::items_in( $req->get_param( 'items' ) );
+		if ( ! $items ) {
+			return new WP_Error( 'pg_app_items', __( 'Add at least one product.', 'product-glide' ), array( 'status' => 400 ) );
+		}
+		$order = PG_Packages::create_order( $c, $items, (float) $req->get_param( 'discount' ), (float) $req->get_param( 'delivery' ), 'app', __( 'Mobile app', 'product-glide' ) );
+		if ( is_wp_error( $order ) ) {
+			return new WP_Error( 'pg_app_create', $order->get_error_message(), array( 'status' => 400 ) );
+		}
+		return array(
+			'message' => sprintf( /* translators: order no */ __( 'Order #%s created.', 'product-glide' ), $order->get_order_number() ),
+			'order'   => self::card( $order->get_id() ),
+		);
+	}
+
+	public static function order_reschedule( WP_REST_Request $req ) {
+		$o = self::get_order( $req );
+		if ( is_wp_error( $o ) ) {
+			return $o;
+		}
+		return self::done( PG_Reschedule::set_from( $o, (string) $req->get_param( 'date' ), (string) ( $req->get_param( 'time' ) ? $req->get_param( 'time' ) : '10:00' ), (string) $req->get_param( 'note' ) ), $o->get_id() );
+	}
+
+	public static function order_followup( WP_REST_Request $req ) {
+		$o = self::get_order( $req );
+		if ( is_wp_error( $o ) ) {
+			return $o;
+		}
+		return self::done( PG_Reschedule::done( $o, (string) ( $req->get_param( 'status' ) ? $req->get_param( 'status' ) : 'processing' ) ), $o->get_id() );
+	}
+
+	public static function order_void( WP_REST_Request $req ) {
+		$o = self::get_order( $req );
+		if ( is_wp_error( $o ) ) {
+			return $o;
+		}
+		return self::done( PG_Steadfast::void_order( $o, sanitize_textarea_field( (string) $req->get_param( 'reason' ) ), (bool) $req->get_param( 'force' ) ), $o->get_id() );
+	}
+
+	public static function order_refresh( WP_REST_Request $req ) {
+		$o = self::get_order( $req );
+		if ( is_wp_error( $o ) ) {
+			return $o;
+		}
+		return self::done( PG_Steadfast::refresh_order( $o ), $o->get_id() );
+	}
+
+	/** Fresh courier success check for the customer's number (uses the fraud-check quota). */
+	public static function order_fraud( WP_REST_Request $req ) {
+		$o = self::get_order( $req );
+		if ( is_wp_error( $o ) ) {
+			return $o;
+		}
+		$res = PG_Fraud::check( $o->get_billing_phone(), true );
+		if ( is_wp_error( $res ) ) {
+			return new WP_Error( 'pg_app_fraud', $res->get_error_message(), array( 'status' => 400 ) );
+		}
+		return array( 'message' => __( 'Courier history updated.', 'product-glide' ), 'order' => self::card( $o->get_id() ) );
+	}
+
+	/** Product picker for order forms. */
+	public static function order_products( WP_REST_Request $req ) {
+		return PG_Packages::search(
+			array(
+				'q'        => (string) $req->get_param( 'q' ),
+				'page'     => (int) $req->get_param( 'page' ),
+				'per_page' => 30,
+				'sort'     => $req->get_param( 'q' ) ? '' : 'popular',
+			)
+		);
+	}
+
+	public static function geo() {
+		if ( ! class_exists( 'PG_Address' ) ) {
+			return array( 'districts' => array() );
+		}
+		$key = 'pg_app_geo_' . PG_VERSION;
+		$d   = get_transient( $key );
+		if ( false === $d ) {
+			$d = PG_Address::geo_list();
+			set_transient( $key, $d, DAY_IN_SECONDS );
+		}
+		return $d;
 	}
 
 	/* ------------------------------------------------------------------ */

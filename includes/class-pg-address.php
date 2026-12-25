@@ -246,6 +246,11 @@ class PG_Address {
 	/** Districts, thanas and the zone of every thana, for the form dropdowns (cached per settings). */
 	public static function ajax_geo() {
 		PG_Helpers::guard_ajax();
+		wp_send_json_success( self::geo_list() );
+	}
+
+	/** Districts with their thanas and zones, delivery fees and zone labels (order forms). */
+	public static function geo_list() {
 		$list = array();
 		foreach ( self::data() as $di => $d ) {
 			$t = array();
@@ -275,8 +280,7 @@ class PG_Address {
 			$row['i'] = $idx[ $row['n'] ];
 		}
 		unset( $row );
-		wp_send_json_success(
-			array(
+		return array(
 				'districts' => $list,
 				'fees'      => array(
 					'inside'  => self::fee( 'inside' ),
@@ -289,7 +293,6 @@ class PG_Address {
 					'outside' => self::zone_label( 'outside' ),
 				),
 				'source'    => self::bdsa() ? 'bdsa' : 'pg',
-			)
 		);
 	}
 

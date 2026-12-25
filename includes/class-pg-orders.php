@@ -800,14 +800,27 @@ class PG_Orders {
 		if ( ! $order ) {
 			wp_send_json_error( array( 'message' => __( 'Order not found', 'product-glide' ) ) );
 		}
-		$c     = PG_Helpers::post_json( 'customer' );
-		$items = PG_Helpers::post_json( 'items' );
+		$res = self::save_order( $order, PG_Helpers::post_json( 'customer' ), PG_Helpers::post_json( 'items' ), PG_Helpers::post( 'discount', 0 ), PG_Helpers::post( 'delivery', 0 ) );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/**
+	 * Save an edited order (used by the order editor and the mobile app).
+	 * $c: name, phone, alt_phone, address, city, district, thana, note, email. $items: item_id or product_id, qty, price.
+	 * Returns array( message, warning, order ) or WP_Error.
+	 */
+	public static function save_order( WC_Order $order, $c, $items, $discount_in = 0, $delivery_in = 0 ) {
+		$c     = is_array( $c ) ? $c : array();
+		$items = is_array( $items ) ? $items : array();
 		if ( ! $items ) {
-			wp_send_json_error( array( 'message' => __( 'An order needs at least one product.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_order_items', __( 'An order needs at least one product.', 'product-glide' ) );
 		}
 		$phone = PG_Helpers::bd_phone( isset( $c['phone'] ) ? $c['phone'] : '' );
 		if ( ! $phone ) {
-			wp_send_json_error( array( 'message' => __( 'Enter a valid BD mobile number.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_order_phone', __( 'Enter a valid BD mobile number.', 'product-glide' ) );
 		}
 		$changes = array();
 
@@ -849,7 +862,7 @@ class PG_Orders {
 		if ( isset( $c['email'] ) ) {
 			$email = sanitize_email( $c['email'] );
 			if ( '' !== trim( $c['email'] ) && ! is_email( $email ) ) {
-				wp_send_json_error( array( 'message' => __( 'Enter a valid email address or leave it empty.', 'product-glide' ) ) );
+				return new WP_Error( 'pg_order_email', __( 'Enter a valid email address or leave it empty.', 'product-glide' ) );
 			}
 			if ( $email !== $order->get_billing_email() ) {
 				$order->set_billing_email( $email );
@@ -897,7 +910,7 @@ class PG_Orders {
 			$lines[] = array( 'item' => $item, 'line' => round( $price * $qty, 2 ) );
 		}
 		if ( ! $lines ) {
-			wp_send_json_error( array( 'message' => __( 'An order needs at least one product.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_order_items', __( 'An order needs at least one product.', 'product-glide' ) );
 		}
 		foreach ( $existing as $iid => $item ) {
 			if ( empty( $keep[ $iid ] ) ) {
@@ -911,7 +924,7 @@ class PG_Orders {
 
 		/* Discount: an absolute amount spread across lines (replaces coupons). */
 		$gross    = array_sum( wp_list_pluck( $lines, 'line' ) );
-		$discount = min( max( 0, (float) PG_Helpers::post( 'discount', 0 ) ), $gross );
+		$discount = min( max( 0, (float) $discount_in ), $gross );
 		if ( abs( $discount - (float) $order->get_total_discount() ) > 0.001 ) {
 			$changes[] = 'discount ' . wc_format_decimal( $discount, 2 );
 		}
@@ -935,7 +948,7 @@ class PG_Orders {
 		}
 
 		/* Delivery charge */
-		$delivery = max( 0, (float) PG_Helpers::post( 'delivery', 0 ) );
+		$delivery = max( 0, (float) $delivery_in );
 		$ships    = $order->get_items( 'shipping' );
 		if ( abs( $delivery - (float) $order->get_shipping_total() ) > 0.001 ) {
 			$changes[] = 'delivery ' . wc_format_decimal( $delivery, 2 );
@@ -968,12 +981,10 @@ class PG_Orders {
 			$lbl  = PG_Courier::label( $c_row->provider );
 			$warn = sprintf( /* translators: 1 courier 2 amount 3 amount 4 courier */ __( 'Already booked with %1$s at COD %2$s. Update the COD to %3$s in the %4$s panel too.', 'product-glide' ), $lbl, wc_format_decimal( $c_row->cod_amount, 0 ), wc_format_decimal( PG_Steadfast::default_cod( $order ), 0 ), $lbl );
 		}
-		wp_send_json_success(
-			array(
-				'message' => __( 'Order saved.', 'product-glide' ),
-				'warning' => $warn,
-				'order'   => self::order_card_data( wc_get_order( $order->get_id() ) ),
-			)
+		return array(
+			'message' => __( 'Order saved.', 'product-glide' ),
+			'warning' => $warn,
+			'order'   => self::order_card_data( wc_get_order( $order->get_id() ) ),
 		);
 	}
 }

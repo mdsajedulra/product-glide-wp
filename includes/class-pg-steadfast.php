@@ -370,15 +370,25 @@ class PG_Steadfast {
 		if ( ! $order ) {
 			wp_send_json_error( array( 'message' => __( 'Order not found', 'product-glide' ) ) );
 		}
+		$res = self::void_order( $order, PG_Helpers::post_textarea( 'reason', '' ), (bool) PG_Helpers::post_int( 'force' ) );
+		if ( is_wp_error( $res ) ) {
+			$d = $res->get_error_data();
+			wp_send_json_error( array( 'message' => $res->get_error_message(), 'can_force' => ! empty( $d['can_force'] ) ) );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/** Void / cancel the active parcel and move the order back to Processing. Returns array( message, order ) or WP_Error. */
+	public static function void_order( WC_Order $order, $reason = '', $force = false ) {
 		$row = self::active( $order->get_id() );
 		if ( ! $row ) {
-			wp_send_json_error( array( 'message' => __( 'No active consignment on this order.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_void', __( 'No active consignment on this order.', 'product-glide' ) );
 		}
 		$label = PG_Courier::label( $row->provider );
-		if ( 'carrybee' === $row->provider && 'cancelled' !== $row->courier_status && ! PG_Helpers::post_int( 'force' ) ) {
-			$res = PG_Carrybee::cancel( $row, PG_Helpers::post_textarea( 'reason', '' ) );
+		if ( 'carrybee' === $row->provider && 'cancelled' !== $row->courier_status && ! $force ) {
+			$res = PG_Carrybee::cancel( $row, $reason );
 			if ( is_wp_error( $res ) ) {
-				wp_send_json_error( array( 'message' => sprintf( /* translators: error */ __( 'Carrybee did not cancel the parcel: %s', 'product-glide' ), $res->get_error_message() ), 'can_force' => true ) );
+				return new WP_Error( 'pg_void', sprintf( /* translators: error */ __( 'Carrybee did not cancel the parcel: %s', 'product-glide' ), $res->get_error_message() ), array( 'can_force' => true ) );
 			}
 			$order->add_order_note( sprintf( 'Carrybee parcel %s cancelled via API.', $row->consignment_id ) );
 		}
@@ -392,31 +402,40 @@ class PG_Steadfast {
 		$order->save();
 		$order->add_order_note( sprintf( '%s consignment %s voided in Product Glide. Next booking will use invoice %s.', $label, $row->consignment_id, self::invoice_for( $order ) ) );
 		$order->update_status( 'processing', __( 'Courier booking voided.', 'product-glide' ) );
-		wp_send_json_success( array( 'message' => __( 'Voided. Order is back to Processing.', 'product-glide' ), 'order' => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ) ) );
+		return array( 'message' => __( 'Voided. Order is back to Processing.', 'product-glide' ), 'order' => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ) );
 	}
 
 	public static function ajax_refresh() {
 		PG_Helpers::guard_ajax();
 		$order = wc_get_order( PG_Helpers::post_int( 'order_id' ) );
-		$row   = $order ? self::active( $order->get_id() ) : null;
+		$res   = $order ? self::refresh_order( $order ) : new WP_Error( 'pg_refresh', __( 'No active consignment on this order.', 'product-glide' ) );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/** Ask the courier for the parcel's latest status. Returns array( message, order ) or WP_Error. */
+	public static function refresh_order( WC_Order $order ) {
+		$row = self::active( $order->get_id() );
 		if ( ! $row ) {
-			wp_send_json_error( array( 'message' => __( 'No active consignment on this order.', 'product-glide' ) ) );
+			return new WP_Error( 'pg_refresh', __( 'No active consignment on this order.', 'product-glide' ) );
 		}
 		if ( 'carrybee' === $row->provider ) {
 			$r = PG_Carrybee::fetch_status( $row );
 			if ( is_wp_error( $r ) ) {
-				wp_send_json_error( array( 'message' => $r->get_error_message() ) );
+				return $r;
 			}
 			PG_Carrybee::apply( $row, $r[0], $r[1] );
-			wp_send_json_success( array( 'message' => 'Carrybee: ' . ( $r[2] ? $r[2] : $r[0] ), 'order' => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ) ) );
+			return array( 'message' => 'Carrybee: ' . ( $r[2] ? $r[2] : $r[0] ), 'order' => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ) );
 		}
 		$data = PG_Steadfast_API::status_by_cid( $row->consignment_id );
 		if ( is_wp_error( $data ) ) {
-			wp_send_json_error( array( 'message' => $data->get_error_message() ) );
+			return $data;
 		}
 		$status = isset( $data['delivery_status'] ) ? strtolower( (string) $data['delivery_status'] ) : '';
 		self::apply_status( $row, $status, array( 'tracking_message' => __( 'Manual refresh', 'product-glide' ) ) );
-		wp_send_json_success( array( 'message' => 'Steadfast: ' . $status, 'order' => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ) ) );
+		return array( 'message' => 'Steadfast: ' . $status, 'order' => PG_Orders::order_card_data( wc_get_order( $order->get_id() ) ) );
 	}
 
 	public static function ajax_return_request() {
